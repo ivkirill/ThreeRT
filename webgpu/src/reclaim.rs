@@ -30,9 +30,16 @@ mod imp {
         }
     }
 
+    // A lost queue may never signal completion. Release our references
+    // without touching the purgeable state of any in-flight resource.
+    pub fn abandon() {
+        STAGED.with_borrow_mut(Vec::clear);
+        PENDING.with_borrow_mut(Vec::clear);
+    }
+
     pub fn arm(queue: &wgpu::Queue) {
         let staged = STAGED.with(|s| std::mem::take(&mut *s.borrow_mut()));
-        if staged.is_empty() {
+        if staged.is_empty() || crate::gpu::is_lost() {
             return;
         }
         // writes the queue still holds (`writeTexture`) go out with an otherwise empty submit,
@@ -71,3 +78,6 @@ mod imp {
 }
 
 pub use imp::{arm, poll, texture};
+
+#[cfg(target_os = "macos")]
+pub(crate) use imp::abandon;

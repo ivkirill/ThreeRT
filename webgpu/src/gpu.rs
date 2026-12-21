@@ -44,13 +44,13 @@ impl Default for GpuOptions {
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "macos")))]
 pub type Handle = &'static Gpu;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "macos"))]
 pub type Handle = std::sync::Arc<Gpu>;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "macos")))]
 static GPU: OnceLock<Gpu> = OnceLock::new();
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "macos"))]
 static GPU: Mutex<Option<Handle>> = Mutex::new(None);
 static INIT: Mutex<()> = Mutex::new(());
 static INVALID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -62,12 +62,22 @@ const BACKENDS: wgpu::Backends = wgpu::Backends::VULKAN;
 #[cfg(not(target_os = "android"))]
 const BACKENDS: wgpu::Backends = wgpu::Backends::PRIMARY;
 
+// Serialize callback delivery with retirement. A dropped device can call back
+// on another thread after its replacement has started. Never hold this lock
+// during wgpu calls or while dropping the old handle.
+static GENERATION: Mutex<u64> = Mutex::new(0);
+
+fn deliver(generation: u64, callback: impl FnOnce()) {
+    let current = GENERATION.lock().unwrap_or_else(|e| e.into_inner());
+    if *current == generation { callback(); }
+}
+
 pub fn init(opts: &GpuOptions) -> Result<Handle, String> {
     let _guard = INIT.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(g) = get() {
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "macos"))]
         if is_lost() {
-            return Err("Vulkan device lost. Reopen the scene.".into());
+            return Err("GPU device lost. Reopen the scene.".into());
         }
         return Ok(g);
     }
@@ -100,31 +110,37 @@ pub fn init(opts: &GpuOptions) -> Result<Handle, String> {
         trace: wgpu::Trace::Off,
     }))
     .map_err(|e| format!("request_device: {e}"))?;
-    device.on_uncaptured_error(Box::new(|e| sink_wgpu(e)));
-    device.set_device_lost_callback(|reason, msg| {
-        if !matches!(reason, wgpu::DeviceLostReason::Destroyed) {
+    let generation = *GENERATION.lock().unwrap_or_else(|e| e.into_inner());
+    device.on_uncaptured_error(Box::new(move |e| deliver(generation, || sink_wgpu(e))));
+    device.set_device_lost_callback(move |reason, msg| {
+        // On macOS an explicit native destroy also invalidates the shared
+        // device. JS GPUDevice.destroy() only closes a logical device.
+        if !cfg!(target_os = "macos") && matches!(reason, wgpu::DeviceLostReason::Destroyed) {
+            return;
+        }
+        deliver(generation, || {
             INVALID.store(true, std::sync::atomic::Ordering::Release);
             if let Some(log) = ERROR_LOG.get() {
                 log(ErrKind::Internal, &format!("device lost ({reason:?}): {msg}"));
             }
             eprintln!("[webgpu] device lost: {msg}");
             *LOST.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
-        }
+        });
     });
     let created = Gpu { instance, adapter, device, queue, js_features };
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "macos")))]
     let _ = GPU.set(created);
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "macos"))]
     { *GPU.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::new(created)); }
     Ok(get().unwrap())
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "macos")))]
 pub fn get() -> Option<Handle> {
     GPU.get()
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "macos"))]
 pub fn get() -> Option<Handle> {
     GPU.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
@@ -133,16 +149,23 @@ pub fn is_lost() -> bool {
     INVALID.load(std::sync::atomic::Ordering::Acquire)
 }
 
-/// Called only at the boundary between Android pages, once the previous
+/// Called only at the boundary between Android or macOS pages, once the previous
 /// scene and its surface, UI, command buffers and cache have been released.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "macos"))]
 pub fn retire_lost_device() {
     let _guard = INIT.lock().unwrap_or_else(|e| e.into_inner());
     if !is_lost() { return; }
     let old = GPU.lock().unwrap_or_else(|e| e.into_inner()).take();
+    {
+        let mut current = GENERATION.lock().unwrap_or_else(|e| e.into_inner());
+        *current += 1;
+        LOST.lock().unwrap_or_else(|e| e.into_inner()).take();
+        reset_errors();
+        INVALID.store(false, std::sync::atomic::Ordering::Release);
+    }
+    #[cfg(target_os = "macos")]
+    crate::reclaim::abandon();
     drop(old);
-    LOST.lock().unwrap_or_else(|e| e.into_inner()).take();
-    INVALID.store(false, std::sync::atomic::Ordering::Release);
 }
 /// Set when the device is lost (reported to pages through `GPUDevice.lost`).
 pub static LOST: Mutex<Option<String>> = Mutex::new(None);
@@ -284,6 +307,14 @@ pub fn reset_errors() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ignores_stale_callbacks() {
+        let mut count = 0;
+        deliver(0, || count += 1);
+        deliver(u64::MAX, || count += 1);
+        assert_eq!(count, 1);
+    }
+
     #[test]
     fn native_backends_exclude_gl() {
         assert!(!BACKENDS.contains(wgpu::Backends::GL));

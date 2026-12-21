@@ -55,6 +55,7 @@ fn id_val(c: Ctx, id: u32) -> Value {
     args::num_val(c, id as f64)
 }
 fn gpu() -> Result<gpu::Handle, String> {
+    if gpu::is_lost() { return Err("GPU device lost".into()); }
     gpu::get().ok_or_else(|| "no GPU device".to_string())
 }
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {

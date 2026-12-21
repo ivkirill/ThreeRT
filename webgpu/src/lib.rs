@@ -92,32 +92,32 @@ fn g() -> gpu::Handle {
 pub fn gpu() -> Option<gpu::Handle> {
     gpu::get()
 }
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "macos")))]
 pub fn instance() -> &'static wgpu::Instance {
     &g().instance
 }
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "macos")))]
 pub fn adapter() -> &'static wgpu::Adapter {
     &g().adapter
 }
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "macos")))]
 pub fn device() -> &'static wgpu::Device {
     &g().device
 }
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "macos")))]
 pub fn queue() -> &'static wgpu::Queue {
     &g().queue
 }
 
-// Android can lose the Vulkan device and start a fresh one on the next page.
+// Android and macOS can lose the native device and start a fresh one on the next page.
 // Never hand out permanent references to a replaceable device.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "macos"))]
 pub fn instance() -> wgpu::Instance { g().instance.clone() }
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "macos"))]
 pub fn adapter() -> wgpu::Adapter { g().adapter.clone() }
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "macos"))]
 pub fn device() -> wgpu::Device { g().device.clone() }
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "macos"))]
 pub fn queue() -> wgpu::Queue { g().queue.clone() }
 
 /// Define `__native.gpu` for a page (call after [`init`]; without a device, pages see

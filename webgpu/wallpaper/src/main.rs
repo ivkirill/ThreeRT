@@ -211,7 +211,7 @@ fn push_theme_to_js(c: Ctx, theme_json: &str) {
 
 fn write_shot_tex(tex: &wgpu::Texture, path: &str, opaque: bool) -> bool {
     let size = tex.size();
-    match webgpu::image::read_rgba(webgpu::device(), webgpu::queue(), tex, opaque, !opaque) {
+    match webgpu::image::read_rgba(&webgpu::device(), &webgpu::queue(), tex, opaque, !opaque) {
         Ok((w, h, px)) => {
             let png = canvas2d::encode_png(w, h, &px);
             if let Some(dir) = std::path::Path::new(path).parent() {
