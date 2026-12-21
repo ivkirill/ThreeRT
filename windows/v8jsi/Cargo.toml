@@ -1,0 +1,10 @@
+[package]
+name = "jsc"
+version = "0.1.0"
+edition = "2024"
+[lib]
+path = "lib.rs"
+[dependencies]
+
+[build-dependencies]
+bindgen="0.72.1"
