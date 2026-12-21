@@ -315,6 +315,53 @@ async function main() {
   const dark = await sampleRate(0.01);
   const bright = await sampleRate(1);
   check(dark >= 1 && bright > dark, "metal budget " + dark + " / " + bright);
+  // A sub-threshold edit to the visible lobe must not inherit a long
+  // history just because the camera, transform and light list stayed put.
+  const change = uniform(0);
+  const tilt = uniform(0);
+  const animatedWidth = new T.MeshStandardNodeMaterial({ metalness: 1 });
+  const left = positionGeometry.x.lessThan(0);
+  // The center line already varies by the same amount across a pixel.
+  // A change there is consistent with a subpixel shift of the footprint.
+  const x = positionGeometry.x;
+  const patterned = x.abs().mul(innerWidth / (camera.right - camera.left)).saturate().mul(0.032);
+  const local = x.abs().lessThan(0.5).select(patterned.add(change), left.select(change, 0));
+  animatedWidth.roughnessNode = local.add(0.35);
+  animatedWidth.normalNode = vec3(left.select(tilt, 0), 0, 1).normalize();
+  const stableScene = new T.Scene().add(new T.Mesh(mirror.geometry, animatedWidth));
+  for (let i = 0; i < 8; i++) {
+    await next();
+    adaptive.render(stableScene, camera);
+  }
+  const ages = async () => {
+    const image = await adaptive.readReflectionDebug("history-age");
+    check(image && adaptive.stats.reflectionGuide, "missing material history");
+    const at = (fraction: number) =>
+      image.pixels[4 * ((image.height >> 1) * image.width + Math.floor(image.width * fraction))];
+    return [at(0.25), at(0.75), at(0.5)];
+  };
+  const warm = await ages();
+  change.value = 0.032;
+  await next();
+  adaptive.render(stableScene, camera);
+  const edited = await ages();
+  check(warm[0] > 60 && edited[0] < warm[0] / 2 && edited[1] >= warm[1] && edited[2] >= warm[2],
+    "local material history " + JSON.stringify({warm, edited}));
+  await next();
+  adaptive.render(stableScene, camera);
+  check((await ages())[0] > edited[0], "history did not recover after a local edit");
+  for (let i = 0; i < 5; i++) {
+    await next();
+    adaptive.render(stableScene, camera);
+  }
+  const settled = await ages();
+  tilt.value = 0.09;
+  await next();
+  adaptive.render(stableScene, camera);
+  const tilted = await ages();
+  check(tilted[0] <= settled[0] / 2 + 1 && tilted[1] >= settled[1],
+    "local normal history " + JSON.stringify({settled, tilted}));
+  console.log("material ages", JSON.stringify({warm, edited, settled, tilted}));
   adaptive.dispose();
   const combined = createHybridPass(renderer, {
     ...settings,

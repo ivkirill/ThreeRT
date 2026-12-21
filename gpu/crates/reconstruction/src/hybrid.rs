@@ -110,7 +110,6 @@ fn tex(binding: u32, v: &TextureView) -> wgpu::BindGroupEntry<'_> {
 
 struct Pack {
     pipeline: wgpu::RenderPipeline,
-    group: wgpu::BindGroup,
     signals: Vec<TextureView>,
 }
 
@@ -121,7 +120,6 @@ impl Pack {
         entry: &str,
         formats: &[wgpu::TextureFormat],
         size: [u32; 2],
-        entries: &[wgpu::BindGroupEntry],
     ) -> Self {
         let targets: Vec<_> = formats.iter().map(|&format| Some(format.into())).collect();
         let pipeline = g
@@ -147,11 +145,6 @@ impl Pack {
                 multiview_mask: None,
                 cache: g.cache(),
             });
-        let group = g.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(entry),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries,
-        });
         let signals = formats
             .iter()
             .map(|&format| {
@@ -172,14 +165,18 @@ impl Pack {
                 }))
             })
             .collect();
-        Self {
-            pipeline,
-            group,
-            signals,
-        }
+        Self { pipeline, signals }
     }
 
-    fn encode(&self, encoder: &mut CommandEncoder) {
+    fn bind(&self, g: &Context, entries: &[wgpu::BindGroupEntry]) -> wgpu::BindGroup {
+        g.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("reconstruction inputs"),
+            layout: &self.pipeline.get_bind_group_layout(0),
+            entries,
+        })
+    }
+
+    fn encode(&self, encoder: &mut CommandEncoder, group: &wgpu::BindGroup) {
         let colors: Vec<_> = self
             .signals
             .iter()
@@ -204,24 +201,65 @@ impl Pack {
             multiview_mask: None,
         });
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.group, &[]);
+        pass.set_bind_group(0, group, &[]);
         pass.draw(0..3, 0..1);
     }
 }
 
 struct Signals {
-    z: [f32; 2],
     base: Pack,
     guides: Option<Pack>,
+}
+
+struct Bindings {
+    inputs: Inputs,
+    z: [f32; 2],
+    base: wgpu::BindGroup,
+    guides: Option<wgpu::BindGroup>,
     output: TextureView,
 }
 
+impl Bindings {
+    fn sources_changed(&self, next: &Inputs) -> bool {
+        let old = &self.inputs;
+        old.color != next.color
+            || old.depth != next.depth
+            || old.velocity != next.velocity
+            || (self.guides.is_some()
+                && (old.normal_id != next.normal_id
+                    || old.movement != next.movement
+                    || old.specular != next.specular))
+    }
+}
+
 impl Signals {
-    fn new(g: &Context, size: ReconstructionSize, t: &Inputs, z: [f32; 2], joint: bool) -> Self {
+    fn new(g: &Context, size: ReconstructionSize, joint: bool) -> Self {
         let module = g.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Three.js reconstruction"),
             source: wgpu::ShaderSource::Wgsl(include_str!("pack.wgsl").into()),
         });
+        let mut formats = vec![Rgba16Float, R32Float, Rg16Float, R8Unorm];
+        let guides = joint.then(|| {
+            formats.extend([Rgba16Float, R8Unorm]);
+            Pack::new(
+                g,
+                &module,
+                "guides",
+                &[Rgba8Unorm, Rgba8Unorm, Rgba16Float, R16Float, R16Float],
+                size.input,
+            )
+        });
+        let base = Pack::new(
+            g,
+            &module,
+            if joint { "joint" } else { "upscale" },
+            &formats,
+            size.input,
+        );
+        Self { base, guides }
+    }
+
+    fn bind(&self, g: &Context, t: Inputs, z: [f32; 2]) -> Bindings {
         let uniform = constants(
             g,
             &[
@@ -242,47 +280,37 @@ impl Signals {
         let color = view(&t.color);
         let depth = view(&t.depth);
         let motion = view(t.velocity.as_ref().unwrap());
-        let normal = view(&t.normal_id);
-        let movements = wgpu::BindGroupEntry {
-            binding: 5,
-            resource: t.movement.as_ref().unwrap().as_entire_binding(),
-        };
+        let normal;
         let mut entries = vec![
             params.clone(),
             tex(1, &color),
             tex(2, &depth),
             tex(3, &motion),
         ];
-        let mut formats = vec![Rgba16Float, R32Float, Rg16Float, R8Unorm];
-        let guides = joint.then(|| {
+        let guides = if let Some(pack) = &self.guides {
+            normal = view(&t.normal_id);
+            let movements = wgpu::BindGroupEntry {
+                binding: 5,
+                resource: t.movement.as_ref().unwrap().as_entire_binding(),
+            };
             entries.extend([tex(4, &normal), movements.clone()]);
-            formats.extend([Rgba16Float, R8Unorm]);
-            Pack::new(
+            Some(pack.bind(
                 g,
-                &module,
-                "guides",
-                &[Rgba8Unorm, Rgba8Unorm, Rgba16Float, R16Float, R16Float],
-                size.input,
                 &[
                     params,
                     tex(4, &normal),
                     movements,
                     tex(6, &view(t.specular.as_ref().unwrap_or(&t.color))),
                 ],
-            )
-        });
-        let base = Pack::new(
-            g,
-            &module,
-            if joint { "joint" } else { "upscale" },
-            &formats,
-            size.input,
-            &entries,
-        );
-        Self {
-            base,
+            ))
+        } else {
+            None
+        };
+        Bindings {
+            base: self.base.bind(g, &entries),
             guides,
             output: view(&t.output),
+            inputs: t,
             z,
         }
     }
@@ -366,9 +394,8 @@ pub struct View {
     size: ReconstructionSize,
     provider: Provider,
     reason: Option<String>,
-    inputs: Option<Inputs>,
+    bindings: Option<Bindings>,
     signals: Option<Signals>,
-    resized: bool,
 }
 
 impl View {
@@ -396,9 +423,8 @@ impl View {
             size,
             provider,
             reason,
-            inputs: None,
+            bindings: None,
             signals: None,
-            resized: false,
         })
     }
 
@@ -430,7 +456,7 @@ impl View {
         }
         self.requested_size = size;
         self.size = size;
-        self.resized = true;
+        self.signals = None;
         true
     }
 
@@ -452,23 +478,13 @@ impl View {
     ) -> Result<Option<CommandBuffer>> {
         let temporal = !matches!(self.provider, Provider::Fallback);
         t.check(self.size, temporal)?;
-        if self.inputs.as_ref() != Some(&t) {
-            if !self.resized
-                || self
-                    .inputs
-                    .as_ref()
-                    .is_none_or(|old| old.output != t.output)
-            {
-                self.signals = None;
-            }
-            self.inputs = Some(t.clone());
-        }
         if temporal {
-            match self.native(g, &t, camera, encoder) {
+            match self.native(g, t, camera, encoder) {
                 Ok(buffer) => return Ok(buffer),
                 Err(err) => {
                     self.reason = Some(format!("{err:#}"));
                     self.provider = Provider::Fallback;
+                    self.bindings = None;
                     self.signals = None;
                 }
             }
@@ -480,7 +496,7 @@ impl View {
     fn native(
         &mut self,
         g: &Context,
-        t: &Inputs,
+        t: Inputs,
         camera: Camera,
         encoder: &mut CommandEncoder,
     ) -> Result<Option<CommandBuffer>> {
@@ -489,19 +505,30 @@ impl View {
             z[1] < 0.0 && camera.projection[11] == -1.0,
             "a perspective camera is required"
         );
-        let fresh = self.signals.as_ref().is_none_or(|s| s.z != z);
-        // Packed inputs change size even when the SDK retains its history.
-        if std::mem::take(&mut self.resized) || fresh {
-            self.signals = Some(Signals::new(
-                g,
-                self.size,
-                t,
-                z,
-                matches!(self.provider, Provider::Joint(_)),
-            ));
+        // Display history belongs to the view. Rotating source attachments or
+        // growing the movement table only changes what the packing passes read.
+        let joint = matches!(self.provider, Provider::Joint(_));
+        let fresh = self
+            .bindings
+            .as_ref()
+            .is_none_or(|b| b.z != z || b.inputs.output != t.output);
+        let rebind = fresh
+            || self.signals.is_none()
+            || self
+                .bindings
+                .as_ref()
+                .is_some_and(|b| b.sources_changed(&t));
+        let s = self
+            .signals
+            .get_or_insert_with(|| Signals::new(g, self.size, joint));
+        if rebind {
+            self.bindings = Some(s.bind(g, t, z));
+        } else if !joint {
+            // Avoid retaining discarded guide resources from a previous frame.
+            self.bindings.as_mut().unwrap().inputs = t;
         }
-        let s = self.signals.as_ref().unwrap();
-        s.base.encode(encoder);
+        let bindings = self.bindings.as_ref().unwrap();
+        s.base.encode(encoder, &bindings.base);
         let b = &s.base.signals;
         let mut projection = camera.projection;
         projection[10] = 0.0;
@@ -513,7 +540,7 @@ impl View {
             depth: &b[1],
             motion: &b[2],
             reactive: &b[3],
-            output: &s.output,
+            output: &bindings.output,
             radiance_unit: 1.,
             jitter: camera.jitter,
             reset: fresh || camera.reset,
@@ -525,7 +552,7 @@ impl View {
             Provider::Upscale(_, p) => p.encode(frame, encoder),
             Provider::Joint(p) => {
                 let guides = s.guides.as_ref().unwrap();
-                guides.encode(encoder);
+                guides.encode(encoder, bindings.guides.as_ref().unwrap());
                 let a = &guides.signals;
                 p.encode(
                     frame,
@@ -544,3 +571,6 @@ impl View {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

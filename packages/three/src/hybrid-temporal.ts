@@ -6,7 +6,7 @@ import { resizeHistory } from "./hybrid-regrid.ts";
 // the high digit distinguishes packed copies from individual rows.
 import * as THREE from "three/webgpu";
 import { instanceIndex, uniform, vec4 } from "three/tsl";
-import { classifyHistory, reflectionHistory } from "./hybrid-history.ts";
+import { classifyHistory, historyCoordinates, reflectionHistory } from "./hybrid-history.ts";
 import { historyControl, LightRegions, MotionRegions, regionFloats, regionStart, regionWGSL } from "./hybrid-relight.ts";
 import type { IrradianceProbes } from "./hybrid-probe-cache.ts";
 import { LightHistory } from "./hybrid-light-history.ts";
@@ -544,7 +544,6 @@ fn receiver(p: vec2i) -> vec4f {
 export const motionBinding = 72;
 type TemporalOptions = {
   bounce: boolean;
-  reuse: boolean;
   adaptive: boolean;
   deformed?: boolean;
   cache: boolean;
@@ -554,8 +553,9 @@ type TemporalOptions = {
 };
 
 export const temporalWGSL = ({
-  bounce, reuse, adaptive, deformed, cache, guide, filterIrradiance, independent,
+  bounce, adaptive, deformed, cache, guide, filterIrradiance, independent,
 }: TemporalOptions) => /* wgsl */ `
+${historyCoordinates}
 ${deformed ? `@group(0) @binding(${motionBinding}) var vertexDelta: texture_2d<f32>;` : ""}
 fn previousPose(p:vec2i, world:vec3f) -> vec4f {
   return vec4f(world${deformed ? " + textureLoad(vertexDelta,p,0).xyz" : ""},1);
@@ -587,12 +587,12 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
     let prevClip = params.prevClipFromWorld * prevWorld;
     let prevNdc = prevClip.xyz / max(0.000001,prevClip.w);
     let prevPixel = (prevNdc.xy * vec2f(0.5,-0.5) + 0.5) * vec2f(size);
-    velocity = clamp(prevPixel - (vec2f(px) + 0.5), vec2f(-32000), vec2f(32000));
+    // Only a projected position contains jitter. Keep the sky and
+    // receivers without a previous view at zero motion.
+    velocity = historyVelocity(prevPixel - (vec2f(px) + 0.5));
     if (params.history.y > 0.0 && prevClip.w > 0.0 && prevNdc.z >= 0.0 && prevNdc.z < 1.0 &&
         all(prevPixel >= vec2f(0)) && all(prevPixel < vec2f(size))) {
-      ${reuse || adaptive || independent ? `// Validate the exact texel that the half-float velocity will address.
-      let encoded = quantizeToF16(velocity + params.jitter.zw - params.jitter.xy);
-      let q = clamp(px + vec2i(floor(encoded + params.jitter.xy - params.jitter.zw + 0.5)), vec2i(0), vec2i(size)-1);` : "let q = vec2i(prevPixel);"}
+      let q = historyPixel(px,size,velocity);
       let prev = textureLoad(oldGuide, q, 0);
       let normal = decodeOct(unpack2x16snorm(prev.y));
       let uv = (vec2f(q) + 0.5) / vec2f(size);
@@ -610,19 +610,16 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
           let dir = normalize(params.eye.xyz-w.xyz*params.eye.w);
           ${guide ? `let lobe = resolvedLobe(surface,vec4f(decodeOct(attr.xy),row.info.y));
           let info = vec4f(row.info.x,lobe.w,row.info.zw);
-          flags = budgetFlags(q,length(encoded),info,dot(dir,lobe.xyz),select(-1.0,surface.w,surface.z >= 0.0),previousAge >= 2u);
+          flags = budgetFlags(q,length(velocity),info,dot(dir,lobe.xyz),select(-1.0,surface.w,surface.z >= 0.0),previousAge >= 2u);
           if (!sameReflection(tag,prev.w)) { flags |= FULL_REFLECTION | SECOND_REFLECTION; }` :
-          "flags = budgetFlags(q, length(encoded), row.info, dot(dir,decodeOct(attr.xy)), -1.0, previousAge >= 2u);"}
+          "flags = budgetFlags(q, length(velocity), row.info, dot(dir,decodeOct(attr.xy)), -1.0, previousAge >= 2u);"}
         }` : ""}
       }
     }
   }
   ${adaptive && bounce ? `if (row.skipReflection${guide ? " || (surface.z >= 0.0 && surface.w < 0.0)" : ""}) { flags |= SKIP_REFLECTION; }` : ""}
   textureStore(newGuide, px, vec4u(bitcast<u32>(z), pack2x16snorm(attr.xy), id, age${guide ? " | tag" : ""}));
-  // Only a projected position includes jitter. Subtracting it from an
-  // absent vector moves the sky and samples outside the history image.
-  let unjittered = select(vec2f(0), velocity + params.jitter.zw - params.jitter.xy, hasMotion);
-  textureStore(velocityOut, px, vec4f(unjittered, f32(age), ${adaptive ? "f32(flags)" : "z"}));
+  textureStore(velocityOut, px, vec4f(velocity, f32(age), ${adaptive ? "f32(flags)" : "z"}));
 }
 
 @group(0) @binding(32) var velocity: texture_2d<f32>;
@@ -632,7 +629,7 @@ ${bounce ? `
 @group(0) @binding(35) var previousSpecular: texture_2d<f32>;` : ""}
 
 ${adaptive ? classifyHistory(bounce) : ""}
-${bounce ? reflectionHistory(guide) : ""}
+${bounce ? reflectionHistory(guide,independent) : ""}
 ${independent ? reflectionTemporal : ""}
 // Radiance and its validated history coordinate travel together. Only
 // reflection returns acceptance in alpha. Preserve every other channel.
@@ -761,7 +758,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   if (any(gid.xy >= size)) { return; }
   let p = vec2i(gid.xy);
   let v = textureLoad(velocity,p,0);
-  let q = clamp(p + vec2i(floor(v.xy + params.jitter.xy - params.jitter.zw + 0.5)), vec2i(0), vec2i(size)-1);
+  let q = historyPixel(p,size,v.xy);
   let speed = length(v.xy);
   let weight = select(0.0, min(1.0 - 1.0/max(1.0,v.z), mix(0.94,0.6,saturate(speed / 20.0))), params.history.z > 0.0);
   textureStore(visibility,p,bounded(raw,previousMask,p,q,textureLoad(previousMask,q,0),
@@ -860,6 +857,12 @@ export class TemporalFilter {
     return this.accumulateLighting && !this.joint;
   }
 
+  // After prepare(), the view sequence includes the current frame.
+  // A lighting cut can restart radiance without interrupting motion.
+  get hasPreviousView() {
+    return this.frame > 1;
+  }
+
   reset() {
     this.frame = 0;
     this.invalidateLighting();
@@ -873,12 +876,14 @@ export class TemporalFilter {
   }
 
   prepare(params: Float32Array, scene: THREE.Scene, camera: THREE.Camera, target: THREE.RenderTarget | null, lights: THREE.Light[], sceneLights?: readonly THREE.Light[], emission = false) {
-    const scoped = params.length >= regionStart + regionFloats && this.usesLightingHistory;
+    // Local light regions feed the motion guides even when a provider
+    // owns the denoised image. Only our own filter consumes probe data.
+    const scoped = params.length >= regionStart + regionFloats;
     const regions = scoped ? this.regions : undefined;
     const overflow = regions?.update(params,sceneLights ?? lights,this.lighting.writer,emission);
     const cut = this.lighting.update(params, scene, lights, sceneLights, regions) || overflow || (!scoped && emission);
     if (scoped) this.motion.bounds.append(params,params[regionStart]);
-    if (this.probes && scoped) {
+    if (this.probes && this.usesLightingHistory && scoped) {
       if (++this.stamp >= 0x1000000) { this.stamp=1; this.probes.invalidate(); }
       params[regionStart+2]=this.stamp;
       if (this.motion.bounds.incomplete || (emission && params[regionStart] === params[regionStart+3])) this.probes.invalidate();
@@ -901,7 +906,8 @@ export class TemporalFilter {
       this.shadowIds[i] = id;
     }
     // A radiance change doesn't invalidate geometric motion.
-    params[historyControl+3] = Number(this.frame > 0);
+    const frame = this.frame++;
+    params[historyControl+3] = Number(this.hasPreviousView);
     this.camera = camera;
     this.target = target;
     this.scene = scene;
@@ -913,16 +919,15 @@ export class TemporalFilter {
     this.vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     this.worldFromClip.fromArray(params, 0);
     // Rotate samples and visit all four half-resolution sub-pixels.
-    params[31] = this.accumulateLighting ? this.frame % 65536 : 0;
-    params[144] = this.accumulateLighting ? (this.frame * 0.61803398875) % 1 : 0;
+    params[31] = this.accumulateLighting ? frame % 65536 : 0;
+    params[144] = this.accumulateLighting ? (frame * 0.61803398875) % 1 : 0;
     params[145] = this.historyFrames > 0 ? 1 : 0;
     // Negative means guides are available without our lighting accumulation.
     params[146] = !this.usesLightingHistory ? -this.limit : this.limit;
     this.jitter.toArray(params, 148);
     this.previousJitter.toArray(params, 150);
     this.previousJitter.copy(this.jitter);
-    params[147] = this.accumulateLighting ? [0, 3, 1, 2][this.frame % 4]! : 0;
-    this.frame++;
+    params[147] = this.accumulateLighting ? [0, 3, 1, 2][frame % 4]! : 0;
     this.historyFrames = Math.min(this.historyFrames + 1, this.limit);
     return this.historyFrames;
   }
@@ -1043,11 +1048,14 @@ export class TemporalFilter {
     const old = this.guides[this.parity];
     let transferred: GPUTexture[] | undefined;
     let state: GPUTexture | undefined;
-    if (device && width && height && this.dynamicResize && this.usesLightingHistory &&
-        this.historyFrames && old && this.history.length) {
-      transferred = resizeHistory(device, [old, ...this.history], width, height);
+    if (device && width && height && this.dynamicResize && old &&
+        this.historyFrames && (!this.usesLightingHistory || this.history.length)) {
+      // A compatible size step still needs the previous surface IDs,
+      // depth and phase when the provider owns all radiance history.
+      const sources = this.usesLightingHistory ? [old, ...this.history] : [old];
+      transferred = resizeHistory(device, sources, width, height);
       // A second dispatch keeps the transfer within four storage textures.
-      if (this.moments[this.parity])
+      if (this.usesLightingHistory && this.moments[this.parity])
         [state] = resizeHistory(device, [this.moments[this.parity]], width, height);
       this.previousJitter.x *= width / old.width;
       this.previousJitter.y *= height / old.height;

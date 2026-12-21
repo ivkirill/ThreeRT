@@ -90,4 +90,27 @@ test("reflection history uses the current parity across display filtering, regri
   draw(27,17);
   filter.dispose();
   assert.equal(textures.size,0);
+
+  // A temporal upscaler with no separate lighting accumulator still needs
+  // the old visibility guide and jitter in the new pixel units.
+  const motion = new TemporalFilter(12, false);
+  motion.usePipelines(pipeline("motion"));
+  motion.jitter.set(0.25, -0.25);
+  const params = new Float32Array(256);
+  const input = texture(64,32,"rgba16float");
+  motion.prepare(params,scene,camera,null,[]);
+  motion.bind(device, [], [input]);
+  motion.encode(encoder,[input]);
+  const [geometry] = commands.splice(0);
+  motion.dynamicResize = true;
+  motion.resize(device,32,16);
+  const [transfer] = commands.splice(0);
+  assert.equal(transfer.entries.size,2);
+  assert.equal(transfer.entries.get(0),geometry.entries.get(30));
+  assert.equal(motion.prepare(params,scene,camera,null,[]),2);
+  assert.equal(motion.hasPreviousView,true);
+  assert.deepEqual([...params.slice(150,152)],[0.125,-0.125]);
+  motion.dispose();
+  input.destroy();
+  assert.equal(textures.size,0);
 });

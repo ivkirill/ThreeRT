@@ -246,7 +246,9 @@ class Batch {
       };
     }
     const groupsSame = this.sameGroups(groups);
-    const historyContinuous = continuous && meshSame && matSame && b!.history === history && groupsSame;
+    // The native pose belongs to the instance, shared by all material groups.
+    // Republish changed bindings but let MotionTable validate each group's history.
+    const poseContinuous = continuous && b?.world === world;
     const reuse = groupsSame && continuous && bound;
 
     let h = this.native;
@@ -298,7 +300,7 @@ class Batch {
 
     let syncFlags = 0;
     if (!reuse) syncFlags |= SYNC_FORCE_ALL;
-    if (!historyContinuous) syncFlags |= SYNC_RESET_HISTORY;
+    if (!poseContinuous) syncFlags |= SYNC_RESET_HISTORY;
     if (worldSame) syncFlags |= SYNC_WORLD_UNCHANGED;
     const colAttr = mesh.instanceColor;
     if (colAttr) syncFlags |= SYNC_HAS_COLORS;

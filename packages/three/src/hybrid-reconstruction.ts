@@ -232,7 +232,9 @@ export class Reconstruction {
         projection.toArray(params,16);
         params[32] = dx;
         params[33] = dy;
-        params[34] = (this.frame === 0 && !resize) || stats.historyFrames <= 1 ? 1 : 0;
+        // Reset the display history only at a view discontinuity. Light
+        // edits invalidate radiance separately in the reprojection pass.
+        params[34] = (this.frame === 0 && !resize) || !temporal?.hasPreviousView ? 1 : 0;
         if (!local) renderer.initTexture(output);
         const dispatched = this.prepared.method !== "temporal";
         if (dispatched) {

@@ -68,10 +68,10 @@ fn reflectionMismatch(a: vec3f, b: vec3f) -> f32 {
   return length(a-b)/(0.03+length(a)+length(b));
 }
 
-fn reflectionSample(p: vec2i, q: vec2i, mirror: vec3f, rough: f32, age: f32, motion: vec2f) -> ReflectionHistory {
+fn reflectionSample(p: vec2i, q: vec2i, mirror: vec4f, rough: f32, age: f32, motion: vec2f) -> ReflectionHistory {
   var history: ReflectionHistory;
   history.pixel = q;
-  if (mirror.z <= 0.0 || rough < 0.0 || age < 2.0) { return history; }
+  if (mirror.z <= 0.0 || mirror.w <= 0.0 || rough < 0.0 || age < 2.0) { return history; }
   let size = textureDimensions(specularIn);
   let reconstructed = any(p != gridPixel(p/reflectionStride,size,reflectionStride));
   let current = textureLoad(specularIn,p,0);
@@ -121,6 +121,9 @@ fn reflectionSample(p: vec2i, q: vec2i, mirror: vec3f, rough: f32, age: f32, mot
   // Interpolated pixels contain fewer independent observations. A
   // validated moving receiver can still borrow its previous footprint.
   let agreement = 1.0-smoothstep(0.08,0.55,reflectionMismatch(current.rgb,history.color.rgb));
+  // A validated hit can still have a newly animated material. Attenuate
+  // both the displayed signal and the moments that feed the next frame.
+  confidence *= mirror.w;
   let supported = agreement*smoothstep(1.0,4.0,count)*confidence;
   history.confidence = confidence;
   let noise = smoothstep(0.04,0.35,sqrt(history.moments.variance));

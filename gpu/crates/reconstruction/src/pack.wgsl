@@ -67,7 +67,10 @@ struct Guides {
 @fragment fn guides(@builtin(position) p: vec4f) -> Guides {
   let q = vec2u(p.xy);
   let m = info(q);
-  let rgb = unpack4x8unorm(u32(m.z)).rgb;
+  // Motion rows tag materials that cannot reuse camera color as -1 - rgb.
+  // Their albedo is still valid for the denoiser.
+  let color = select(m.z, -1.0 - m.z, m.z < 0.0);
+  let rgb = unpack4x8unorm(u32(color)).rgb;
   let xy = textureLoad(normalId,q,0).xy;
   let z = 1.0 - abs(xy.x) - abs(xy.y);
   let n = normalize(vec3f(xy + select(vec2f(-1),vec2f(1),xy >= vec2f(0))*min(z,0.0), z));

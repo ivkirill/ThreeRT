@@ -60,11 +60,10 @@ fn receiver(p: vec2i) -> vec4f {
 
 export function visibilityWGSL(library: string, options: VisibilityOptions = {}) {
   const {
-    bounce = "", coverage = "", grid = planRayGrid({}), temporal, reflection = "hardware", sampling = "fixed",
+    bounce = "", coverage = "", grid = planRayGrid({}), temporal, sampling = "fixed",
     counters, colored = false, tinted = colored, origins, deformed, split, extraShadows = false, scattering = false,
   } = options;
   const guide = !!options.guide && !!bounce;
-  const reuse = reflection !== "hardware";
   const recovery = !!(options.coverageRepair && grid.hasHalf && bounce);
   const filterIrradiance = !!(bounce && temporal && options.filterIrradiance);
   const sampler = samplingWGSL(sampling, !!counters?.sampling, grid.mixed);
@@ -299,7 +298,7 @@ ${bounce}
 ${temporal || guide || options.thinReflections ? decodeNormal : ""}
 ${guide ? reflectionGuide : ""}
 ${temporal ? decodeMotion + temporalWGSL({
-  bounce: !!bounce, reuse, adaptive: sampler.adaptive, deformed, cache: !!cache, guide, filterIrradiance,
+  bounce: !!bounce, adaptive: sampler.adaptive, deformed, cache: !!cache, guide, filterIrradiance,
   independent: !!bounce && !!options.reflectionDenoising,
 }) : rawReceiver}
 

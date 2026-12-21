@@ -126,3 +126,35 @@ test("shadow routing only rejects replaced channels, lighting cuts keep geometri
   sun.intensity = 0;
   assert.deepEqual(frame(sun,other,bulb), [1,0,0,0,0]);
 });
+
+test("a provider receiving motion guides keeps local light changes scoped", () => {
+  for (const joint of [false, true]) {
+    const filter = new TemporalFilter(12, joint);
+    filter.joint = joint;
+    assert.equal(filter.usesLightingHistory, false);
+    const scene = new T.Scene();
+    const camera = new T.PerspectiveCamera();
+    const lamp = new T.SpotLight(0xffffff, 0, 5);
+    const p = new Float32Array(regionStart + regionFloats);
+    const tick = (emission = false) => filter.prepare(p, scene, camera, null, [], [lamp], emission);
+    assert.equal(tick(), 1);
+    assert.equal(p[historyControl+3], 0);
+    lamp.intensity = 2;
+    assert.equal(tick(), 2);
+    assert.equal(p[regionStart], 1);
+    assert.equal(p[regionStart+7], 5);
+    lamp.position.x += 0.02;
+    assert.equal(tick(), 3);
+    assert.ok(p[regionStart+7] < -5);
+    assert.equal(tick(true), 4);
+    assert.equal(p[regionStart], 0);
+    assert.equal(p[regionStart+1], 1);
+    lamp.distance = 0;
+    assert.equal(tick(), 1);
+    assert.equal(p[historyControl+3], 1);
+    camera.position.z += 10;
+    assert.equal(tick(), 1);
+    assert.equal(p[historyControl+3], 0);
+    filter.dispose();
+  }
+});

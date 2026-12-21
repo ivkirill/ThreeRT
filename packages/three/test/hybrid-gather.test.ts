@@ -1018,6 +1018,59 @@ test("native RetainedWorld instanced sync streams dirty deltas, retains runs, ha
   (inst.material as T.Material).dispose();
 });
 
+test("instanced material rebinds preserve motion for each surviving group in both paths", () => {
+  const native = nativeFixture();
+  for (const f of [fixture(), native]) {
+    const { motion, scene, frame } = f;
+    const geometry = new T.PlaneGeometry();
+    geometry.addGroup(0, 3, 0);
+    geometry.addGroup(3, 3, 1);
+    const a = new T.MeshStandardMaterial(), b = a.clone();
+    const mesh = new T.InstancedMesh(geometry, [a, b], 1);
+    scene.add(mesh);
+    const rows: Float32Array[] = [];
+    const write = motion.rows.set.bind(motion.rows);
+    motion.rows.set = (slot, row) => {
+      rows[slot] = row.slice();
+      write(slot, row);
+    };
+    const step = (x: number) => {
+      mesh.setMatrixAt(0, new T.Matrix4().makeTranslation(x, 0, 0));
+      frame();
+      return mesh.material.map(m => rows[motion.prepassOffset(mesh, m)]);
+    };
+    const [firstA, firstB] = step(0);
+    mesh.material = [a, b];
+    const [sameA, sameB] = step(1);
+    assert.deepEqual([sameA[3], sameB[3], motion.moving], [-1, -1, 2]);
+    assert.deepEqual([sameA[12], sameB[12]], [firstA[12], firstB[12]]);
+
+    b.needsUpdate = true;
+    const [keptA, newB] = step(2);
+    assert.deepEqual([keptA[3], newB[3], motion.moving], [-1, 0, 1]);
+    assert.equal(keptA[12], firstA[12]);
+    assert.notEqual(newB[12], firstB[12]);
+
+    mesh.material[0] = a.clone();
+    const [newA, keptB] = step(3);
+    assert.deepEqual([newA[3], keptB[3], motion.moving], [0, -1, 1]);
+    assert.notEqual(newA[12], firstA[12]);
+    assert.equal(keptB[12], newB[12]);
+
+    // Reallocating a buffer preserves geometry. Editing its vertices does not.
+    const positions = geometry.getAttribute("position");
+    f.buffers.delete(positions);
+    const [sameGeometryA, sameGeometryB] = step(4);
+    assert.deepEqual([sameGeometryA[3], sameGeometryB[3], motion.moving], [-1, -1, 2]);
+    positions.needsUpdate = true;
+    const [changedA, changedB] = step(5);
+    assert.deepEqual([changedA[3], changedB[3], motion.moving], [0, 0, 0]);
+    assert.notEqual(changedA[12], sameGeometryA[12]);
+    assert.notEqual(changedB[12], sameGeometryB[12]);
+  }
+  assert.equal(native.rowMajorCalls.length, 6);
+});
+
 test("only the most recent successful gather owns native handles, even for live JS objects", () => {
   const f = nativeFixture();
   const inst = new T.InstancedMesh(new T.BoxGeometry(), new T.MeshStandardMaterial(), 3);

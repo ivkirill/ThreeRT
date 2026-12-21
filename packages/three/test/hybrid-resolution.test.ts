@@ -124,24 +124,30 @@ test("a budget step transfers valid history but cuts and output resizes restart 
     {targetFps:60,upscaler:"fsr",renderScale:0.75});
   const temporal = new TemporalFilter(12);
   const stats = emptyStats();
-  const frame = (age:number) => {
-    stats.historyFrames = age;
+  const scene = new THREE.Scene();
+  const params = new Float32Array(256);
+  const frame = () => {
     let transfer = false;
     pass.render(camera,gbuffer,temporal,[],stats,previous=>{
       transfer = temporal.dynamicResize;
       if (transfer) assert.equal(previous,undefined,"resized color has no prior contents");
+      stats.historyFrames = temporal.prepare(params,scene,camera,null,[]);
     },false);
     assert.equal(temporal.dynamicResize,false);
     return [status.input[0],transfer,reset];
   };
-  assert.deepEqual(frame(1),[960,false,1]);
-  for (let i=1;i<11;i++) assert.deepEqual(frame(i+1),[960,false,0]);
-  assert.deepEqual(frame(12),[720,true,0]);
-  assert.deepEqual(frame(1),[720,false,1]);
+  assert.deepEqual(frame(),[960,false,1]);
+  for (let i=1;i<11;i++) assert.deepEqual(frame(),[960,false,0]);
+  assert.deepEqual(frame(),[720,true,0]);
+  temporal.invalidateLighting();
+  assert.deepEqual(frame(),[720,false,0],"invalid radiance does not discard the display view");
+  assert.equal(stats.historyFrames,1);
+  camera.position.x += 10;
+  assert.deepEqual(frame(),[720,false,1],"a camera cut invalidates both histories");
   size.set(640,360);
-  assert.deepEqual(frame(12),[480,false,1]);
+  assert.deepEqual(frame(),[480,false,1]);
   pass.reset();
-  assert.deepEqual(frame(12),[480,false,1]);
+  assert.deepEqual(frame(),[480,false,1]);
   temporal.dispose();
   gbuffer.dispose();
   pass.dispose();

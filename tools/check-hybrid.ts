@@ -1206,6 +1206,7 @@ if (!log.includes("hardware ray queries: true")) {
     console.log("[hybrid] reflected animation",method,{cold,edit,stable});
     assert.ok(cold>0 && edit<cold*1.5 && stable<cold*.3,"stale reflection or loss of temporal stability");
   }
+  await runFixture("reflection-history", /reflection history checks passed/);
   await runFixture("history-reprojection", /mirror reprojection checks passed/);
   compare("reproject-ref-1", "reproject-ref-4");
   for (const method of ["sobol", "adaptive"]) for (const scale of ["full", "half"]) {
