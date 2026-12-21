@@ -430,6 +430,21 @@ if (!log.includes("hardware ray queries: true")) {
         name+" shadow layer at "+x+" "+channel+"="+level);
     }
   }
+  await runFixture("specular-aa", /specular sampling checks passed/);
+  compare("spec-aa-off", "spec-aa-on");
+  compare("spec-aa-off", "spec-aa-custom", true);
+  compare("spec-aa-native", "spec-aa-full", true);
+  const widths = (name: string) => PNG.sync.read(readFileSync(file("spec-aa-width-" + name)));
+  const originalWidths = widths("before"), filteredWidths = widths("after");
+  for (const channel of [0, 1]) {
+    let wider = 0;
+    for (let i = channel; i < originalWidths.data.length; i += 4) {
+      const diff = filteredWidths.data[i] - originalWidths.data[i];
+      assert.ok(diff >= -1, "specular filtering sharpened a lobe");
+      if (diff > 2) wider++;
+    }
+    assert.ok(wider > 500, "missing filtered lobe " + channel);
+  }
   await runFixture("receiver", /reflection surface checks passed/);
   for (const name of ["mapped", "uniform", "product", "implicit", "override", "restored", "groups", "output", "callback", "wrapped", "function"]) {
     equivalent("receiver-scalar", "receiver-" + name);
@@ -459,6 +474,41 @@ if (!log.includes("hardware ray queries: true")) {
   split("receiver-cutout-reference", "receiver-cutout", true, false);
   split("receiver-cutout-reference", "receiver-cutout-moved", true, false);
   equivalent("receiver-cutout-reference", "receiver-cutout-restored");
+  await runFixture("finite-light", /finite light checks passed/);
+  equivalent("disk-coat-wide", "disk-coat-restored");
+  equivalent("disk-base-lit", "disk-base-restored");
+  equivalent("disk-mirror-base-wide", "disk-mirror-base-hidden");
+  const centerRGB = (name: string) => {
+    const image = PNG.sync.read(readFileSync(file("disk-" + name)));
+    const i = 4 * ((image.height >> 1) * image.width + (image.width >> 1));
+    return image.data.subarray(i, i + 3);
+  };
+  assert.ok(Math.max(...centerRGB("coat-hidden")) < 2, "direct clearcoat survived");
+  const hidden = centerRGB("base-hidden");
+  assert.ok(hidden[0] > 30 && hidden[1] < 2 && hidden[2] < 2, "diffuse isolation " + hidden.join(","));
+  assert.ok(centerRGB("base-lit")[1] > 100, "missing direct highlight");
+  for (const kind of ["point", "spot", "coat", "mirror-base", "mirror-coat"]) {
+    const hasControl = kind === "point" || kind === "spot";
+    const prefix = "disk-" + kind + "-";
+    const point = PNG.sync.read(readFileSync(file(prefix + "zero")));
+    const wide = PNG.sync.read(readFileSync(file(prefix + "wide")));
+    if (hasControl) equivalent(prefix + "zero", prefix + "removed");
+    const center = 4 * ((point.height >> 1) * point.width + (point.width >> 1));
+    assert.ok(point.data[center] > 160 && wide.data[center] < 0.75 * point.data[center], kind + " sharp peak");
+    const shoulder = center + 4 * (kind.startsWith("mirror-") ? 18 : 48);
+    assert.ok(wide.data[shoulder] > point.data[shoulder] + 5, kind + " missing shoulder");
+    // Inspect linear energy as well as the peak. Simply darkening a light
+    // cannot pass, and the other light (green) must remain unaffected.
+    const linear = (v: number) => v <= 10 ? v / (255 * 12.92) : ((v / 255 + 0.055) / 1.055) ** 2.4;
+    let before = 0, after = 0, leak = 0;
+    for (let i = 0; i < point.data.length; i += 4) {
+      before += linear(point.data[i]);
+      after += linear(wide.data[i]);
+      leak = Math.max(leak, Math.abs(point.data[i + 1] - wide.data[i + 1]));
+    }
+    if (hasControl) assert.ok(point.data[center + 1] > 120 && leak <= 1, kind + " changed unrelated light");
+    assert.ok(Math.abs(after / before - 1) < 0.05, kind + " highlight energy " + after / before);
+  }
   await runFixture("pass-node",/pass node checks passed/);
   split("pass-reference","pass-traced",true,false);
   split("pass-mirror","pass-mrt-mirror",false,true);

@@ -22,6 +22,8 @@ import { traceLayout } from "./hybrid-trace-layout.ts";
 import { CoverageRepair, repairBinding } from "./hybrid-coverage.ts";
 import { fieldBinding } from "./hybrid-fields.ts";
 import { Reconstruction } from "./hybrid-reconstruction.ts";
+import { setupDirectLights } from "./hybrid-highlights.ts";
+import { SpecularAA } from "./hybrid-specular-aa.ts";
 import { VisibilityPipelines } from "./hybrid-pipelines.ts";
 import { IrradianceProbes,probeBytes } from "./hybrid-probe-cache.ts";
 import { TemporalFilter, motionBinding } from "./hybrid-temporal.ts";
@@ -97,6 +99,13 @@ export class VisibilityPass {
   // the ray distribution, exposure, individual light state or specular paths.
   readonly diffuseVisibility = uniform(1);
   readonly specularVisibility = uniform(1);
+  private directSpecular = true;
+
+  setDirectSpecularVisible(visible: boolean) {
+    if (this.directSpecular === visible) return;
+    this.directSpecular = visible;
+    this.resetAccumulation();
+  }
   private gbuffer = normalTarget();
   private origins = false;
   private guide = false;
@@ -177,6 +186,8 @@ export class VisibilityPass {
   private dataContext?: Context;
   private dataSource?: Context;
   private dataVersion = -1;
+  private readonly specularAA?: SpecularAA;
+  private specularGradients?: SpecularAA["getTextureGradient"];
   private standardCoordinates = false;
   private previousContext?: Context;
   private lightKey = "";
@@ -230,6 +241,7 @@ export class VisibilityPass {
     this.settings = this.params.subarray(36, 40);
     this.bounceSamples = this.params.subarray(68, 72);
     if (plan.reconstruct) {
+      if (options.specularAA && options.denoiser !== "oidn") this.specularAA = new SpecularAA();
       this.reconstruction = new Reconstruction(renderer, device, rays, t => backend.get(t).texture, options);
     }
     if (plan.motion) {
@@ -277,6 +289,7 @@ export class VisibilityPass {
     this.scattered.generateMipmaps = false;
     this.paneRadiance.type = THREE.HalfFloatType;
     this.paneRadiance.generateMipmaps = false;
+    this.hits.lightWriter.finiteLightSpecular = options.finiteLightSpecular === true;
     if (options.lightRadius !== undefined) this.hits.lightWriter.defaultRadius = clamp(options.lightRadius, 0, 1000);
     if (this.temporal) this.temporal.lighting.writer = this.hits.lightWriter;
     this.sampling[1] = Math.floor(clamp(options.shadowSamples ?? 8, 1, 128));
@@ -738,12 +751,28 @@ export class VisibilityPass {
     }
     const { background, backgroundNode, matrixWorldAutoUpdate } = scene;
     const { autoClear, autoClearColor, autoClearDepth, contextNode } = renderer;
-    if (this.dataSource !== contextNode || this.dataVersion !== contextNode.version) {
-      const { getOutput, getShadow, getAO, getGI, ...coordinates } = flow(contextNode);
+    const aa = this.specularAA;
+    const hooks = aa && flow(contextNode);
+    const gradients = aa && hooks && !this.temporal?.joint && stats.outputWidth && stats.outputHeight &&
+      !("getUV" in hooks || "getTextureGradient" in hooks || "getTextureLevel" in hooks) &&
+      aa.begin(size.x, size.y, stats.outputWidth, stats.outputHeight) ? aa.getTextureGradient : undefined;
+    stats.specularAA = !!gradients;
+    if (this.dataSource !== contextNode || this.dataVersion !== contextNode.version ||
+        this.specularGradients !== gradients) {
+      const { getOutput, getShadow, getAO, getGI, ...coordinates } = hooks ?? flow(contextNode);
       // A custom coordinate context can move camera-dependent uniforms
       // into the object group, including high-precision model-view matrices.
       this.standardCoordinates = Object.keys(coordinates).length === 0;
-      this.dataContext = context(coordinates);
+      this.specularGradients = gradients;
+      this.dataContext = context(gradients && aa ? {
+        ...coordinates,
+        getTextureGradient: gradients,
+        // The unlit material writes its guide after getOutput.
+        getOutput(input: THREE.Node<"vec4">, builder: Builder) {
+          aa.filterMaterial(builder.material);
+          return input;
+        },
+      } : coordinates);
       this.dataSource = contextNode;
       this.dataVersion = contextNode.version;
     }
@@ -1027,6 +1056,7 @@ export class VisibilityPass {
   }
 
   private context(original: Context, enabled: boolean) {
+    const directSpecular = this.directSpecular;
     const tracedEnvironment = this.params[96] !== 0;
     const media = this.hits.media;
     // Moving a car or switching on a lamp can change the set every frame.
@@ -1036,7 +1066,7 @@ export class VisibilityPass {
     const pool = this.draws.shadowCandidates;
     const routed = !enabled && pool.length > 0 && this.lights.length > 0 && !flow(original).getShadow;
     const candidates = routed ? pool : this.lights;
-    let key = `${original.version},${tracedEnvironment},${media.cameraCount},${this.scattering},${this.thinReflections},${this.colored},${routed}`;
+    let key = `${original.version},${tracedEnvironment},${media.cameraCount},${this.scattering},${this.thinReflections},${this.colored},${routed},${!!this.specularGradients},${directSpecular}`;
     for (let i = 0; i < candidates.length; i++) key += "," + candidates[i].id;
     if (!this.lighting || original !== this.previousContext || this.lightKey !== key) {
       const [mask, diffuse, specular] = this.outputs.map(t => textureLoad(t, ivec2(screenCoordinate)));
@@ -1079,12 +1109,19 @@ export class VisibilityPass {
       const pane = this.thinReflections ? this.paneRadiance : undefined;
       const paneVisibility = this.specularVisibility;
       const draws = this.draws;
+      const lightWriter = this.hits.lightWriter;
+      const bounce = this.bounce;
+      const aa = this.specularGradients ? this.specularAA : undefined;
       const accepts = (b: Builder) => this.receives(b.object, b.material) && acceptsLighting(b.material);
       const make = (rasterShadows: () => boolean) => context({
         ...hooks,
-        ...(this.bounce && {
+        ...(aa && { getTextureGradient: aa.getTextureGradient }),
+        ...((this.bounce || aa) && {
           getGI(input: THREE.Node<"vec3"> | null, builder: Builder) {
+            // The material has assigned roughness and has not yet built lighting.
+            aa?.filterMaterial(builder.material);
             if (hooks.getGI) input = hooks.getGI(input, builder);
+            if (!bounce) return input;
             if (pane && draws.thinReceiver(builder.object,builder.material)) {
               const reflected = replaceThinRadiance(pane,grid.reflection === 2,builder.camera instanceof THREE.OrthographicCamera,paneVisibility);
               return input ? input.add(reflected) : reflected;
@@ -1113,6 +1150,8 @@ export class VisibilityPass {
             }
             return input ? input.add(gi) : gi;
           },
+        }),
+        ...(this.bounce && {
           getOutput(input: THREE.Node<"vec4">, builder: Builder) {
             const mat = builder.material as THREE.MeshStandardMaterial & THREE.MeshStandardNodeMaterial;
             const finish = (color: THREE.Node<"vec4">) => {
@@ -1159,6 +1198,8 @@ export class VisibilityPass {
         },
         getAO(input: THREE.Node<"float"> | null, builder: Builder) {
           if (hooks.getAO) input = hooks.getAO(input, builder);
+          if (lightWriter.finiteLightSpecular || !directSpecular)
+            setupDirectLights(builder, lightWriter.defaultRadius, directSpecular);
           return !accepts(builder) ? input : input ? input.mul(mask.a) : mask.a;
         },
       });

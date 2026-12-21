@@ -238,10 +238,19 @@ const physicalNodes = [
   "iorNode",
 ] as const;
 
+// The proxy only binds maps needed by the reflection guide. Sampling
+// exclusions (for example a map shared with emission) belong to the source.
+const sources = new WeakMap<T.Material, T.Material>();
+export function receiverSource(material: T.Material) {
+  return sources.get(material) ?? material;
+}
+
 export function createReceiver(source: T.Material) {
-  return (source as Surface).isMeshPhysicalMaterial
+  const proxy = (source as Surface).isMeshPhysicalMaterial
     ? new T.MeshPhysicalNodeMaterial()
     : new T.MeshStandardNodeMaterial();
+  sources.set(proxy, source);
+  return proxy;
 }
 
 // MaterialNode selects texture branches from the actual builder material.

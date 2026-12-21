@@ -173,7 +173,7 @@ export function enableHybridRayTracing(renderer: THREE.WebGPURenderer, options: 
   const views = new HybridViews();
   const warmup = settings.prewarm ? new MaterialWarmup() : undefined;
   let pass: ReturnType<typeof createHybridPass> | undefined;
-  let diffuseVisible = true, specularVisible = true;
+  let diffuseVisible = true, specularVisible = true, directVisible = true;
   let enabled = true,
     drawing = false,
     disposed = false;
@@ -182,6 +182,7 @@ export function enableHybridRayTracing(renderer: THREE.WebGPURenderer, options: 
       pass = createHybridPass(renderer, settings);
       pass.setIndirectDiffuseVisible(diffuseVisible);
       pass.setIndirectSpecularVisible(specularVisible);
+      pass.setDirectSpecularVisible(directVisible);
     }
     return pass;
   }
@@ -253,8 +254,12 @@ export function enableHybridRayTracing(renderer: THREE.WebGPURenderer, options: 
       enabled = value;
       if (pass) pass.enabled = value;
     },
-    // Preserve the requested composite through lazy initialization. Neither
-    // switch invalidates or disables tracing of the underlying lighting signal.
+    // Preserve the requested composite through lazy initialization.
+    setDirectSpecularVisible(visible: boolean) {
+      if (disposed) throw new Error("Ray tracing has been disposed");
+      directVisible = visible;
+      pass?.setDirectSpecularVisible(visible);
+    },
     setIndirectDiffuseVisible(visible: boolean) {
       if (disposed) throw new Error("Ray tracing has been disposed");
       diffuseVisible = visible;
@@ -351,6 +356,12 @@ export function createHybridPass(renderer: THREE.WebGPURenderer, options: Hybrid
   }
   return {
     available: pass !== null,
+    // Standard camera lighting only. Switching this diagnostic rebuilds
+    // the light graph and clears display history.
+    setDirectSpecularVisible(visible: boolean) {
+      if (disposed) throw new Error("Hybrid pass has been disposed");
+      pass?.setDirectSpecularVisible(visible);
+    },
     setIndirectDiffuseVisible(visible: boolean) {
       if (disposed) throw new Error("Hybrid pass has been disposed");
       if (pass) pass.diffuseVisibility.value = visible ? 1 : 0;

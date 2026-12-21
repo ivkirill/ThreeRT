@@ -41,6 +41,8 @@ export interface HybridOptions {
   /** Default disk size. Local lights can override the world-space radius with userData.radius.
    * Distant lights use the tangent of the angular radius unless userData.angularDiameter gives the full angle in degrees. */
   lightRadius?: number;
+  /** Integrate local source size into isotropic base and clearcoat highlights. */
+  finiteLightSpecular?: boolean;
   shadowSamples?: number;
   /** Fixed preserves existing output. Sobol uses both sequence dimensions.
    * Adaptive uses temporal feedback within each configured sample ceiling. */
@@ -90,6 +92,8 @@ export interface HybridOptions {
   /** Use per-pixel material inputs for reflection rays when available.
    * Set false to use geometric normals and scalar roughness without the extra attachment. */
   reflectionGuide?: boolean;
+  /** Sample standard normal and roughness maps at the display footprint during temporal upscaling. */
+  specularAA?: boolean;
   /** Track reflection history separately in the temporal lighting filter. */
   reflectionDenoising?: boolean;
   /** First specular segment. Both reuse paths fall back to hardware. */
@@ -159,6 +163,7 @@ export interface HybridStats {
   reflectionMode: ReflectionMode | null;
   /** Per-pixel camera material inputs in the existing normal prepass. */
   reflectionGuide: boolean;
+  specularAA: boolean;
   /** GPU bytes for the two packed reflection histories at render resolution. */
   reflectionDenoisingBytes: number;
   reflectionGuideReason: "attachment-limit" | "texture-limit" | null;
@@ -295,6 +300,7 @@ export const emptyStats = (): HybridStats => ({
   radianceCacheReason: null,
   reflectionMode: null,
   reflectionGuide: false,
+  specularAA: false,
   reflectionDenoisingBytes: 0,
   reflectionGuideReason: null,
   reflectionHistory: false,
@@ -400,7 +406,7 @@ export function checkHybridOptions(options: RayTracingOptions) {
     if (budget !== undefined && (!Number.isFinite(budget) || budget < 0))
       throw new RangeError(name + " must be a finite nonnegative number");
   }
-  for (const name of ["reflectionGuide", "reflectionDenoising", "materialBinning", "retainedPrepass"] as const) {
+  for (const name of ["finiteLightSpecular", "reflectionGuide", "specularAA", "reflectionDenoising", "materialBinning", "retainedPrepass"] as const) {
     if (options[name] !== undefined && typeof options[name] !== "boolean")
       throw new TypeError(name + " must be a boolean");
   }

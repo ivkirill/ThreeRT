@@ -45,6 +45,12 @@ export class WebGPURenderer extends Base {
     this.pass?.setIndirectDiffuseVisible(visible);
   }
 
+  private directSpecularVisible = true;
+  setDirectSpecularVisible(visible: boolean) {
+    this.directSpecularVisible = visible;
+    this.pass?.setDirectSpecularVisible(visible);
+  }
+
   private indirectSpecularVisible = true;
   setIndirectSpecularVisible(visible: boolean) {
     this.indirectSpecularVisible = visible;
@@ -74,6 +80,7 @@ export class WebGPURenderer extends Base {
       this.pass = createHybridPass(this, { ...lightingOptions(), backgroundCompile: !!sys.backgroundCompile });
       this.pass.setIndirectDiffuseVisible(this.indirectDiffuseVisible);
       this.pass.setIndirectSpecularVisible(this.indirectSpecularVisible);
+      this.pass.setDirectSpecularVisible(this.directSpecularVisible);
       this.analyzing = "off";
     }
     return this.pass;

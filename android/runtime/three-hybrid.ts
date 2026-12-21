@@ -44,6 +44,7 @@ class WebGPURenderer extends THREE.WebGPURenderer {
   get rayTracingEnabled(){return this.rayTracing?.enabled??false;}
   getHybridStats(){return this.rayTracing?.stats??null;}
   setIndirectDiffuseVisible(visible:boolean){this.rayTracing?.setIndirectDiffuseVisible(visible);}
+  setDirectSpecularVisible(visible:boolean){this.rayTracing?.setDirectSpecularVisible(visible);}
   setIndirectSpecularVisible(visible:boolean){this.rayTracing?.setIndirectSpecularVisible(visible);}
   constructor(parameters:any={}){
     const {forceWebGL:_,...settings}=parameters;

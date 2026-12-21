@@ -57,6 +57,7 @@ export class ShadowLayers {
 // uses the same four vectors per light in a compact, variable-length list.
 export class LightWriter {
   defaultRadius = 0.06;
+  finiteLightSpecular = false;
   private readonly position = new T.Vector3();
   private readonly target = new T.Vector3();
   private readonly color = new T.Color();
@@ -80,14 +81,19 @@ export class LightWriter {
         pos.sub(light.target.getWorldPosition(this.target)).normalize().toArray(data,spot);
       }
     }
-    // Use the path renderer's light metadata. Directional sampling offsets
-    // a disk one unit away, so turn the full angle in degrees into a slope.
-    const size: unknown = distant ? light.userData?.angularDiameter : light.userData?.radius;
-    if (typeof size !== "number" || !Number.isFinite(size) || size < 0 || (distant && size >= 180)) {
-      return this.defaultRadius;
-    }
-    return Math.min(1000, distant ? Math.tan(size * Math.PI / 360) : size);
+    return sourceRadius(light, this.defaultRadius);
   }
+}
+
+export function sourceRadius(light: DirectLight, fallback: number) {
+  const distant = light instanceof T.DirectionalLight || isSun(light);
+  // Use the path renderer's light metadata. Directional sampling offsets
+  // a disk one unit away, so turn the full angle in degrees into a slope.
+  const size: unknown = distant ? light.userData?.angularDiameter : light.userData?.radius;
+  if (typeof size !== "number" || !Number.isFinite(size) || size < 0 || (distant && size >= 180)) {
+    return fallback;
+  }
+  return Math.min(1000, distant ? Math.tan(size * Math.PI / 360) : size);
 }
 
 type List = { offset: number; missing: string[]; area?: boolean };

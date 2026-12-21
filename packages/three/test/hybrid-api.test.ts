@@ -395,6 +395,7 @@ test("instance installation forwards compile arguments, rejections, termination 
   const first=enableHybridRayTracing(r);
   first.setIndirectDiffuseVisible(false);
   first.setIndirectSpecularVisible(false);
+  first.setDirectSpecularVisible(false);
   assert.equal(first.enabled, true);
   assert.notEqual(r.compileAsync,original);
   await r.compileAsync(scene,camera,target,progress);
@@ -404,6 +405,7 @@ test("instance installation forwards compile arguments, rejections, termination 
   await assert.rejects(first.compileAsync(scene,camera),/disposed/);
   assert.throws(() => first.setIndirectDiffuseVisible(true), /disposed/);
   assert.throws(() => first.setIndirectSpecularVisible(true), /disposed/);
+  assert.throws(() => first.setDirectSpecularVisible(true), /disposed/);
   await second.compileAsync(scene,camera);
   assert.equal(events.length,3);
   assert.deepEqual(events[2],[scene,camera]);
