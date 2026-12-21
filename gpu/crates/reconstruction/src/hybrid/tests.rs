@@ -58,7 +58,7 @@ fn rebinding_inputs_preserves_display_history() {
         None,
     ))
     .unwrap();
-    let texture = |side, format| {
+    let make_texture = |side, format, usage| {
         g.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
@@ -70,15 +70,17 @@ fn rebinding_inputs_preserves_display_history() {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: Usage::TEXTURE_BINDING
-                | if side == 32 {
-                    Usage::STORAGE_BINDING | Usage::COPY_DST
-                } else {
-                    Usage::empty()
-                },
+            usage,
             view_formats: &[],
             texture_binding_view_dimension: None,
         })
+    };
+    let texture = |side, format| {
+        let mut usage = Usage::TEXTURE_BINDING;
+        if side == 32 {
+            usage |= Usage::STORAGE_BINDING | Usage::COPY_DST;
+        }
+        make_texture(side, format, usage)
     };
     let movement = |rows: u64| {
         g.device.create_buffer(&wgpu::BufferDescriptor {
@@ -95,6 +97,8 @@ fn rebinding_inputs_preserves_display_history() {
         normal_id: texture(side, Rgba16Float),
         movement: Some(movement(32)),
         specular: None,
+        reflection_surface: None,
+        material_albedo: None,
         output,
     };
     let size = ReconstructionSize {
@@ -102,10 +106,15 @@ fn rebinding_inputs_preserves_display_history() {
         output: [32; 2],
         dynamic: false,
     };
-    for joint in [false, true] {
-        let probe = Box::new(Probe(
-            vec![true, false, false, false, true, true, true, false].into_iter(),
-        ));
+    for (joint, start_with_albedo) in [(false, false), (true, false), (true, true)] {
+        let mut resets = vec![true]; // First frame.
+        resets.extend([false; 6]); // Movement, color, hits, surface add/replace/remove.
+        resets.extend([false; 4]); // Material add/replace/remove/restore.
+        resets.extend([true; 3]); // Camera cut, projection and output.
+        if !joint {
+            resets.push(false); // Compatible input resize.
+        }
+        let probe = Box::new(Probe(resets.into_iter()));
         let mut view = View::new(&g, size, "probe").unwrap();
         view.provider = if joint {
             Provider::Joint(probe)
@@ -127,7 +136,14 @@ fn rebinding_inputs_preserves_display_history() {
             g.queue.submit([encoder.finish()]);
         };
         let mut t = inputs(16, texture(32, Rgba16Float));
+        t.material_albedo = start_with_albedo.then(|| texture(16, Rg32Uint));
         draw(&mut view, &t, -0.1, false);
+        let passes = &view.signals.as_ref().unwrap().guides;
+        assert_eq!(passes.is_some(), joint);
+        if let Some(passes) = passes {
+            assert_eq!(passes.material.is_some(), start_with_albedo);
+            assert_eq!(passes.plain.is_some(), !start_with_albedo);
+        }
         let packed = view.signals.as_ref().unwrap().base.signals[0].clone();
         let group = view.bindings.as_ref().unwrap().base.clone();
         t.movement.take().unwrap().destroy();
@@ -139,6 +155,57 @@ fn rebinding_inputs_preserves_display_history() {
         assert_ne!(view.bindings.as_ref().unwrap().base, group);
         t.specular = Some(texture(16, Rgba16Float));
         draw(&mut view, &t, -0.1, false);
+        for invalid in [texture(8, Rgba16Float), texture(16, Rgba8Unorm)] {
+            t.reflection_surface = Some(invalid);
+            assert!(t.check(size, true).is_err());
+        }
+        for surface in [
+            Some(texture(16, Rgba16Float)),
+            Some(texture(16, Rgba16Float)),
+            None,
+        ] {
+            let before = view.bindings.as_ref().unwrap();
+            let group = before.base.clone();
+            let guides = before.guides.clone();
+            t.reflection_surface = surface;
+            draw(&mut view, &t, -0.1, false);
+            let after = view.bindings.as_ref().unwrap();
+            assert_eq!(after.guides != guides, joint);
+            if !joint {
+                assert_eq!(after.base, group);
+            }
+        }
+        for invalid in [
+            texture(8, Rg32Uint),
+            texture(16, Rgba16Float),
+            make_texture(16, Rg32Uint, Usage::COPY_DST),
+        ] {
+            t.material_albedo = Some(invalid);
+            assert!(t.check(size, true).is_err());
+        }
+        for albedo in [
+            Some(texture(16, Rg32Uint)),
+            Some(texture(16, Rg32Uint)),
+            None,
+            Some(texture(16, Rg32Uint)),
+        ] {
+            let before = view.bindings.as_ref().unwrap();
+            let group = before.base.clone();
+            let guides = before.guides.clone();
+            t.material_albedo = albedo;
+            draw(&mut view, &t, -0.1, false);
+            let after = view.bindings.as_ref().unwrap();
+            assert_eq!(after.guides != guides, joint);
+            if !joint {
+                assert_eq!(after.base, group);
+            }
+        }
+        if let Some(passes) = &view.signals.as_ref().unwrap().guides {
+            let plain = passes.plain.as_ref().unwrap();
+            let material = passes.material.as_ref().unwrap();
+            assert_eq!(plain.signals, material.signals);
+            assert_ne!(plain.pipeline, material.pipeline);
+        }
         assert_eq!(view.signals.as_ref().unwrap().base.signals[0], packed);
         draw(&mut view, &t, -0.1, true);
         draw(&mut view, &t, -0.2, false);

@@ -27,6 +27,7 @@ import { SpecularAA } from "./hybrid-specular-aa.ts";
 import { VisibilityPipelines } from "./hybrid-pipelines.ts";
 import { IrradianceProbes,probeBytes } from "./hybrid-probe-cache.ts";
 import { TemporalFilter, motionBinding } from "./hybrid-temporal.ts";
+import { directionalSky, skyOccluder } from "./hybrid-sky-motion.ts";
 import { regionStart } from "./hybrid-relight.ts";
 import { gradientStart, gradientFloats } from "./hybrid-environment.ts";
 import { EmissionHistory, writeEnvironmentTint } from "./hybrid-light-history.ts";
@@ -40,7 +41,8 @@ import { MaterialWarmup } from "./hybrid-warmup.ts";
 import { DeformationWarmup } from "./hybrid-deformation-warmup.ts";
 import type { Surface } from "./hybrid-sections.ts";
 import type { HybridInspector } from "./hybrid-diagnostics.ts";
-import { mutePrepassCallbacks, NormalMaterials, normalTarget, normalMRT, paneMRT } from "./hybrid-prepass.ts";
+import { displaySurface, fitsSurface, normalTarget, surfaceLayout } from "./hybrid-gbuffer.ts";
+import { mutePrepassCallbacks, NormalMaterials, paneMRT } from "./hybrid-prepass.ts";
 import { RetainedPrepass, rigidReceiver } from "./hybrid-retained-prepass.ts";
 import { depthTransform } from "./hybrid-depth.ts";
 import { RadianceCache } from "./hybrid-radiance.ts";
@@ -107,9 +109,7 @@ export class VisibilityPass {
     this.resetAccumulation();
   }
   private gbuffer = normalTarget();
-  private origins = false;
-  private guide = false;
-  private vertexMotion = false;
+  private surface = surfaceLayout();
   private readonly retainedPrepass?: RetainedPrepass;
   private readonly normals = new NormalMaterials();
   private readonly paneNormals = new NormalMaterials(true);
@@ -158,6 +158,7 @@ export class VisibilityPass {
   private readonly repair?: CoverageRepair;
   private repairBytes = 0;
   private readonly temporal?: TemporalFilter;
+  private sky?: THREE.Texture;
   private readonly reflectionDenoising: boolean;
   private readonly reconstruction?: Reconstruction;
   private readonly outputTextures: GPUTexture[] = [];
@@ -313,6 +314,7 @@ export class VisibilityPass {
       occlusion: this.sampling[2] > 0,
       reflections: this.reflections,
       traceReflections: this.bounceSamples[1] > 0 && options.reflectionGuide !== false,
+      materialGuides: this.reconstruction?.wantsMaterial,
     });
     this.uniform = device.createBuffer({
       size: this.projectedParams.byteLength,
@@ -351,7 +353,7 @@ export class VisibilityPass {
         this.textureVersion = bounce.textures.version;
       }
     }
-    const variant = this.variant(bounce, this.origins, stats);
+    const variant = this.variant(bounce, this.surface.origins, stats);
     const { batch, source, switched } = reusePipeline
       ? this.pipelines.reuse()
       : this.pipelines.use(variant.key, variant.code);
@@ -395,7 +397,7 @@ export class VisibilityPass {
     bounce: BounceMaterials,
     origins: boolean,
     stats: HybridStats,
-    vertexMotion = this.vertexMotion,
+    vertexMotion = this.surface.vertexMotion,
     groups?: boolean
   ) {
     const { code: bounceCode, coverage } = bounce;
@@ -582,11 +584,11 @@ export class VisibilityPass {
     const { origins, vertexMotion } = view;
     if (stats.reflectionGuide) {
       const limits = this.device.limits;
-      const count = 2 + Number(origins) + Number(vertexMotion);
+      const requested = surfaceLayout({ origins, vertexMotion, guide: true });
       // Two sampled slots in the normal texture budget already cover motion
       // and the previous HDR view. Split and single-pass layouts use the same budget.
       const extra = this.samplingPlan.historyTextures + Number(origins) + 1 - 2;
-      if (count > limits.maxColorAttachments || count * 8 > limits.maxColorAttachmentBytesPerSample) {
+      if (!fitsSurface(requested, limits)) {
         stats.reflectionGuideReason = "attachment-limit";
       } else if (extra > 0 && !view.hits.textures.reserveGuides(extra)) {
         stats.reflectionGuideReason = "texture-limit";
@@ -605,20 +607,11 @@ export class VisibilityPass {
       this.thinReflections = stats.thinReflections;
       this.group = undefined;
     }
-    if (!preview && (this.origins !== origins || this.vertexMotion !== vertexMotion || this.guide !== guide)) {
-      // Adding or removing a deforming mesh changes only a prepass
-      // attachment. Preserve static receivers' independent guide textures.
-      // This gather already owns the current poses. Replacing the old
-      // attachments must not invalidate the next frame's new history.
-      if (this.origins !== origins || this.guide !== guide) this.resetAccumulation();
-      this.guide = guide;
-      this.vertexMotion = vertexMotion;
-      this.origins = origins;
-      const old = this.gbuffer;
-      this.gbuffer = normalTarget(origins, vertexMotion, guide);
-      this.gbuffer.setSize(old.width, old.height);
-      old.dispose();
-      this.group = undefined;
+    if (!preview) {
+      // Adding a display-only guide or a motion attachment leaves the
+      // visibility and lighting of existing receivers unchanged.
+      if (this.surface.origins !== origins || this.surface.guide !== guide) this.resetAccumulation();
+      this.surface = surfaceLayout({ origins, vertexMotion, guide });
     }
     view.hits.layout(this.device.limits.maxStorageBufferBindingSize);
     const background = !preview && this.backgroundCompile && !!this.renderer.getAnimationLoop?.();
@@ -640,7 +633,7 @@ export class VisibilityPass {
     if (!slots) return;
     const estimate = this.draws.pendingLayout(hits);
     if (!this.prepareVisibility(hits, stats, estimate) || hits.dispatch?.layout !== current.dispatch.layout) return;
-    const next = this.variant(hits, this.origins, stats, this.vertexMotion, estimate.groups);
+    const next = this.variant(hits, this.surface.origins, stats, this.surface.vertexMotion, estimate.groups);
     if (next.features !== current.features) return;
     if (this.pipelines.defer(next.key, next.code, this.draws.frame) === "pipeline-compiling") {
       return { key: next.key, slots };
@@ -667,7 +660,9 @@ export class VisibilityPass {
   }
 
   private drawNormals: Draw = (object, scene, camera, geometry, material, group, lights, clipping, id) => {
-    if (!this.receives(object, material)) return;
+    const receives = this.receives(object, material);
+    if (this.sky && (!receives || !skyOccluder(object, material))) this.sky = undefined;
+    if (!receives) return;
     const deformed = this.deformations.has(object);
     const normal = this.normalFor(object, geometry, material, deformed);
     this.staged?.drawn(object, normal);
@@ -731,12 +726,26 @@ export class VisibilityPass {
     });
   }
 
+  private selectSurface(stats: HybridStats) {
+    const joint = !!this.temporal?.joint;
+    const materials = this.draws.albedoSurfaces.size > 0;
+    const layout = displaySurface(this.surface, this.device.limits, joint, materials);
+    if (joint && !layout.albedo) stats.materialGuideReason = materials ? "attachment-limit" : "no-material";
+    const old = this.gbuffer;
+    if (old.layout === layout) return;
+    this.gbuffer = normalTarget(layout);
+    this.gbuffer.setSize(old.width, old.height);
+    old.dispose();
+    this.group = undefined;
+  }
+
   private prepass(scene: THREE.Scene, camera: THREE.Camera, stats: HybridStats) {
     const { renderer, gbuffer, size } = this;
     const previous = renderer.getRenderTarget();
     const mrt = renderer.getMRT();
     if (previous) size.set(previous.width, previous.height);
     else renderer.getDrawingBufferSize(size);
+    stats.materialGuideBytes = gbuffer.layout.materialBytesPerSample * size.x * size.y;
     if (size.x !== gbuffer.width || size.y !== gbuffer.height) {
       gbuffer.setSize(size.x, size.y);
       for (const output of this.outputs) output.setSize(size.x, size.y, 1);
@@ -786,9 +795,9 @@ export class VisibilityPass {
       scene.background = null;
       scene.backgroundNode = null;
       renderer.autoClear = renderer.autoClearColor = renderer.autoClearDepth = true;
-      renderer.setMRT(normalMRT(this.origins, this.vertexMotion, this.guide));
+      renderer.setMRT(gbuffer.layout.mrt);
       renderer.setRenderTarget(gbuffer);
-      this.normals.begin(this.origins, this.vertexMotion, this.guide ? this.draws.reflectionSurfaces : undefined, true);
+      this.normals.begin(gbuffer.layout, this.draws, true);
       const draw = this.stage(scene, camera, stats, this.drawNormals, false);
       renderer.setRenderObjectFunction(draw);
       if (this.retainedPrepass && this.standardCoordinates && !this.inspector?.visual && !scene.overrideMaterial &&
@@ -803,7 +812,7 @@ export class VisibilityPass {
         guide.setSize(size.x,size.y);
         renderer.setMRT(paneMRT);
         renderer.setRenderTarget(guide);
-        this.paneNormals.begin(false, false, undefined, true);
+        this.paneNormals.begin(guide.layout, undefined, true);
         renderer.setRenderObjectFunction(this.drawPanes);
         renderer.render(scene,camera);
       }
@@ -889,7 +898,7 @@ export class VisibilityPass {
       params, scene, camera, renderer.getRenderTarget(),
       lights.length > 3 ? lights.slice(0, 3) : lights,
       this.bounce ? this.hits.sceneLights : candidates.length ? candidates : lights,
-      emission
+      emission, this.standardCoordinates ? this.sky : undefined
     ) ?? 0;
     stats.localLightRegions = params[regionStart]-params[regionStart+3];
     stats.localMotionRegions = params[regionStart+3];
@@ -926,11 +935,11 @@ export class VisibilityPass {
         { binding: 4, resource: { buffer: uniform } },
       ];
       if (this.temporal) shared.push({ binding: 28, resource: { buffer: this.temporal.motion.rows.buffer! } });
-      if (this.guide)
-        shared.push({ binding: reflectionBinding, resource: backend.get(gbuffer.textures.at(-1)!).texture.createView() });
+      if (gbuffer.reflectionSurface)
+        shared.push({ binding: reflectionBinding, resource: backend.get(gbuffer.reflectionSurface).texture.createView() });
       const trace: GPUBindGroupEntry[] = [...shared, { binding: 0, resource: rays as unknown as GPUBindingResource }];
       const filter: GPUBindGroupEntry[] = [...shared];
-      if (this.origins) trace.push({ binding: 51, resource: backend.get(gbuffer.textures[1]).texture.createView() });
+      if (gbuffer.shadowDelta) trace.push({ binding: 51, resource: backend.get(gbuffer.shadowDelta).texture.createView() });
       if (this.scattering) {
         this.scattered.setSize(stats.shadowRayWidth, stats.shadowRayHeight, 1);
         renderer.initTexture(this.scattered);
@@ -969,11 +978,8 @@ export class VisibilityPass {
         renderer.initTexture(t);
         this.outputTextures[i] = backend.get(t).texture;
       }
-      if (this.vertexMotion)
-        shared.push({
-          binding: motionBinding,
-          resource: backend.get(gbuffer.textures[1 + Number(this.origins)]).texture.createView(),
-        });
+      if (gbuffer.vertexDelta)
+        shared.push({ binding: motionBinding, resource: backend.get(gbuffer.vertexDelta).texture.createView() });
       const targets = this.temporal?.bind(device, shared, this.outputTextures, adaptive) ?? this.outputTextures;
       this.temporal?.bindProbes(uniform, this.outputTextures);
       reflections?.bind(trace, depth, this.temporal?.velocity);
@@ -1267,7 +1273,7 @@ export class VisibilityPass {
     // A loader can add materials between compileAsync and the first draw.
     // Only defer when a subsequent frame can actually consume the result.
     if (background) {
-      const variant = this.variant(this.hits, this.origins, stats);
+      const variant = this.variant(this.hits, this.surface.origins, stats);
       if (pending) {
         // A singular transform or a filtered shadow proxy can remove the
         // final group binding during submission. Never reuse a stale layout.
@@ -1310,11 +1316,14 @@ export class VisibilityPass {
     stats.tlasRefit = this.rays.tlasRefit ?? false;
     stats.instanceUpdates = this.rays.changes;
     stats.tlasBuilt = builds >= 0 && this.rays.blasCount !== 0;
-    const draw = (color?: GPUTexture) => this.draw(scene, camera, stats, reusePipeline, color);
+    const draw = (color?: GPUTexture) => {
+      this.selectSurface(stats);
+      this.draw(scene, camera, stats, reusePipeline, color);
+      return this.gbuffer;
+    };
     if (this.reconstruction) {
       this.reconstruction.render(
         camera,
-        this.gbuffer,
         this.temporal,
         this.outputTextures,
         stats,
@@ -1383,6 +1392,8 @@ export class VisibilityPass {
           if (!Array.isArray(o.material) && this.draws.receives(o, o.material)) staged.consider(scene, o, buffer);
         });
       }
+      this.sky = this.temporal && this.reconstruction && !this.inspector?.visual
+        ? directionalSky(scene, camera) : undefined;
       this.prepass(scene, camera, stats);
       this.trace(scene, camera, stats, reusePipeline, color);
       renderer.contextNode = this.context(original, enabled);

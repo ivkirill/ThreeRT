@@ -45,6 +45,8 @@ pub(crate) fn encode(
     st: &mut State,
     ids: [u32; 8],
     data: &[u32],
+    reflection_surface: u32,
+    material_albedo: u32,
 ) -> Result<String, String> {
     let [
         scene_id,
@@ -88,6 +90,8 @@ pub(crate) fn encode(
         velocity: optional(velocity)?,
         movement,
         specular: optional(specular)?,
+        reflection_surface: optional(reflection_surface)?,
+        material_albedo: optional(material_albedo)?,
     };
     crate::ray::before_build(g, st);
     let Some(Res::RayScene(scene)) = st.slab.get_mut(scene_id) else {

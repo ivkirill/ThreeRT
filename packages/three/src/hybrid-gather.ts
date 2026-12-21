@@ -40,7 +40,7 @@ import {
 } from "./hybrid-instances.ts";
 import { ShadowSet } from "./hybrid-shadow-set.ts";
 import { isDirectLight, type DirectLight as Light } from "./hybrid-lights.ts";
-import { reflectionInput, untracedEnvironment, usesShadowMask } from "./hybrid-receiver.ts";
+import { reflectionInput, supportsAlbedo, untracedEnvironment, usesShadowMask } from "./hybrid-receiver.ts";
 import { type BounceMaterials, missingCoverage } from "./hybrid-bounce.ts";
 
 type EffectObject = THREE.Sprite | THREE.Points | THREE.Mesh | THREE.Line;
@@ -105,6 +105,7 @@ interface SceneInput {
   occlusion: boolean;
   reflections?: ReflectionPass;
   traceReflections?: boolean;
+  materialGuides?: boolean;
 }
 
 interface ScenePrograms {
@@ -163,6 +164,7 @@ export class SceneDraws {
   };
   private readonly receivers = new Map<THREE.Object3D, THREE.Material | Set<THREE.Material>>();
   readonly reflectionSurfaces = new Set<THREE.Material>();
+  readonly albedoSurfaces = new Set<THREE.Material>();
   private readonly panes = new Map<THREE.Object3D, Set<THREE.Material>>();
   private readonly selection = new ShadowSet();
   // Preserve the candidate list only for oversubscribed views. The material
@@ -220,6 +222,7 @@ export class SceneDraws {
       lights.length = 0;
       this.receivers.clear();
       this.reflectionSurfaces.clear();
+      this.albedoSurfaces.clear();
       this.panes.clear();
       this.visible.length = 0;
       motion?.begin(cut);
@@ -256,6 +259,7 @@ export class SceneDraws {
       }
     };
     scene.traverseVisible(o => {
+      if (!preview && motion && o instanceof THREE.BundleGroup) motion.hasBundle = true;
       if (!o.layers.test(camera.layers)) {
         if (
           (this.input.shadows || this.input.bounce) &&
@@ -656,6 +660,7 @@ export class SceneDraws {
     const part = c.parts[0];
     part.hit = c.mask && this.input.bounce ? view.hits.reserve(m, g, o, part, undefined, undefined, false, g) : undefined;
     part.history = undefined;
+    if (this.input.materialGuides && !this.albedoSurfaces.has(m) && supportsAlbedo(m, o)) this.albedoSurfaces.add(m);
     if (c.reflectionSurface) {
       view.stats.reflectionGuide = true;
       this.reflectionSurfaces.add(m);
@@ -872,11 +877,16 @@ export class SceneDraws {
     // A compiled Fn can reveal camera callbacks hidden by a closure.
     // Decide once per draw and use the same selection for the prepass.
     let reflectionSurface = false;
-    if (this.input.traceReflections && opaque && !shadowOnly) {
+    const albedo = this.input.materialGuides && !preview && !effect && !batch;
+    if ((this.input.traceReflections || albedo) && opaque && !shadowOnly) {
       for (const part of parts) {
         if (part.layer || part.decal || transmits(part.material)) continue;
+        const updates = part.hit?.info.entry.result?.cameraUpdates;
+        if (albedo && !updates && !this.albedoSurfaces.has(part.material) && supportsAlbedo(part.material, o))
+          this.albedoSurfaces.add(part.material);
+        if (!this.input.traceReflections) continue;
         let input = reflectionInput(part.material, view.untracedEnvironment, o);
-        if (input === "surface" && part.hit?.info.entry.result?.cameraUpdates) input = "fallback";
+        if (input === "surface" && updates) input = "fallback";
         if (part.diagnostic) part.diagnostic.reflectionInput = input;
         if (input === "surface") {
           stats.reflectionGuide = true;
@@ -1410,6 +1420,7 @@ export class SceneDraws {
     this.geometry.dispose();
     this.receivers.clear();
     this.reflectionSurfaces.clear();
+    this.albedoSurfaces.clear();
     this.shadowCandidates.length = 0;
     this.visible.length = 0;
     const s = this.sectionState;

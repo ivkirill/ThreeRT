@@ -7,18 +7,24 @@ import {
   clearcoatNormalView,
   clearcoatRoughness,
   deltaTime,
+  diffuseContribution,
+  EnvironmentBRDF,
+  F_Schlick,
   float,
   frameId,
+  metalness,
   mix,
   normalView,
   normalWorld,
   positionViewDirection,
   roughness,
   specularColorBlended,
+  specularF90,
   time,
   vec2,
   vec3,
   vec4,
+  wgslFn,
 } from "three/tsl";
 import { sourceGraph } from "./hybrid-source.ts";
 import { flow } from "./three-compat.ts";
@@ -172,12 +178,72 @@ export function reflectionInput(
     m.specularColorNode ||
     m.iorNode;
   if (!mapped) return "scalar";
-  if (m.isNodeMaterial) {
-    for (const slot of m.isMeshPhysicalMaterial ? physicalNodes : nodes) {
-      if (m[slot] && !canRepeat(m[slot], m.version)) return "fallback";
-    }
+  return repeatableInputs(m) ? "surface" : "fallback";
+}
+
+function repeatableInputs(m: Surface) {
+  if (!m.isNodeMaterial) return true;
+  for (const slot of m.isMeshPhysicalMaterial ? physicalNodes : nodes) {
+    if (m[slot] && !canRepeat(m[slot], m.version)) return false;
   }
-  return "surface";
+  return true;
+}
+
+// Albedo is independent of the light list and of reflection eligibility.
+// A fully rough dielectric still needs its base color and coverage inputs.
+export function supportsAlbedo(material: T.Material, object?: T.Object3D) {
+  const kind = material.constructor;
+  if (kind !== T.MeshStandardMaterial && kind !== T.MeshPhysicalMaterial &&
+      kind !== T.MeshStandardNodeMaterial && kind !== T.MeshPhysicalNodeMaterial) return false;
+  const m = material as Surface;
+  if (m.transparent || !m.colorWrite || (m.blending !== T.NormalBlending && m.blending !== T.NoBlending) ||
+      m.onBeforeCompile !== T.Material.prototype.onBeforeCompile || !standardVariants(m, object) ||
+      !standardResponse(m)) return false;
+  // The proxy replays the isotropic base and clearcoat only.
+  if (m.isMeshPhysicalMaterial && (m.transmission || m.transmissionNode || m.iridescence || m.iridescenceNode ||
+      m.sheen || m.sheenNode || m.anisotropy || m.anisotropyNode || m.retroreflectivity || m.retroreflectivityNode ||
+      m.diffuseRoughness || m.diffuseRoughnessNode)) return false;
+  if (!m.isNodeMaterial) return true;
+  const proto = m.isMeshPhysicalMaterial ? T.MeshPhysicalNodeMaterial.prototype : T.MeshStandardNodeMaterial.prototype;
+  if (!m.lights || m.lightsNode || m.outputNode || m.mrtNode || m.backdropNode || m.backdropAlphaNode ||
+      m.vertexNode || m.geometryNode || m.depthNode || m.setupLightingModel !== proto.setupLightingModel ||
+      m.setupLighting !== proto.setupLighting || m.setupOutput !== proto.setupOutput ||
+      m.setupPosition !== proto.setupPosition || m.setupVertex !== proto.setupVertex) return false;
+  for (const slot of ["positionNode", "maskNode", "alphaTestNode", "opacityNode"] as const) {
+    if (m[slot] && !canRepeat(m[slot], m.version)) return false;
+  }
+  return repeatableInputs(m);
+}
+
+const packAlbedo = wgslFn<[T.Node<"vec4">, T.Node<"vec4">]>(/* wgsl */ `
+fn packMaterialAlbedo(base: vec4f, reflected: vec4f) -> vec2u {
+  return vec2u(pack4x8unorm(base), pack4x8unorm(reflected));
+}
+`);
+
+// Use the directional single-scattering response of the environment BRDF,
+// without scene radiance, exposure or AO. The high byte distinguishes a
+// valid black surface from an unavailable guide.
+export function materialAlbedo(material: T.Material): T.Node<"uvec2"> {
+  const m = material as Surface;
+  // The public BRDF typings omit the vector width of these RGB results.
+  let reflected = EnvironmentBRDF({
+    dotNV: normalView.dot(positionViewDirection).saturate(),
+    specularColor: specularColorBlended,
+    specularF90,
+    roughness,
+  }) as unknown as T.Node<"vec3">;
+  if (m.clearcoat > 0 || m.clearcoatNode) {
+    const dotNV = clearcoatNormalView.dot(positionViewDirection).saturate();
+    const f0 = vec3(0.04), f90 = float(1);
+    const fresnel = F_Schlick({ dotVH: dotNV, f0, f90 }) as unknown as T.Node<"vec3">;
+    const coat = EnvironmentBRDF({
+      dotNV, specularColor: f0, specularF90: f90, roughness: clearcoatRoughness,
+    }) as unknown as T.Node<"vec3">;
+    reflected = reflected.mul(fresnel.mul(clearcoat).oneMinus()).add(coat.mul(clearcoat));
+  }
+  // setupVariants already applied (1 - metalness) to diffuseContribution.
+  return packAlbedo(vec4(diffuseContribution, metalness), vec4(reflected, 1)) as T.Node<"uvec2">;
 }
 
 function lobes(material: T.Material) {
@@ -256,13 +322,14 @@ export function createReceiver(source: T.Material) {
 // MaterialNode selects texture branches from the actual builder material.
 // Bind the relevant slots on a local, unlit material, keeping the original
 // texture objects, UV transforms and uniform nodes live across frames.
-export function syncReceiver(target: T.MeshStandardNodeMaterial, source: T.Material, cutout: boolean) {
+export function syncReceiver(target: T.MeshStandardNodeMaterial, source: T.Material, cutout: boolean, albedo = false) {
   const m = source as Surface,
     proxy = target as Surface;
   // At zero metalness the base colour drops out of specularColorBlended.
   // Coverage and arbitrary node graphs may still read it, including its alpha.
   // Retain bound attributes when animated metalness crosses zero again.
   const color = !!(
+    albedo ||
     cutout ||
     m.isNodeMaterial ||
     m.metalness !== 0 ||

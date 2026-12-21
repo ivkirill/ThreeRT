@@ -4,6 +4,7 @@ import * as THREE from "three/webgpu";
 import { AttachmentResolve, canResolveAttachments } from "../src/hybrid-attachments.ts";
 import { emptyStats, planSampling, rayTracingOptions, viewUpscaler } from "../src/hybrid-options.ts";
 import { Reconstruction, type ReconstructionAPI } from "../src/hybrid-reconstruction.ts";
+import { normalTarget, surfaceLayout } from "../src/hybrid-gbuffer.ts";
 import { TemporalFilter } from "../src/hybrid-temporal.ts";
 import { ViewBudget, ViewTimer, primarySize } from "../src/hybrid-resolution.ts";
 
@@ -82,12 +83,12 @@ test("missing GPU timestamps preserve both successful reconstruction and real fa
     prepareReconstruction: () => fsr,
     reconstruct: () => fsr,
   };
-  const gbuffer = new THREE.RenderTarget();
+  const gbuffer = normalTarget();
   for (const denoiser of ["off", "oidn"] as const) {
     const pass = new Reconstruction(renderer, {} as GPUDevice, native, () => ({} as GPUTexture),
       { targetFps: 60, upscaler: "fsr", renderScale: 0.5, denoiser });
     const stats = emptyStats();
-    pass.render(camera, gbuffer, undefined, [], stats, () => {}, false);
+    pass.render(camera, undefined, [], stats, () => gbuffer, false);
     assert.equal(stats.upscaler, "fsr");
     assert.equal(stats.reconstructionFallback, denoiser === "oidn" ? "OIDN is unavailable in this build" : null);
     assert.equal(stats.dynamicResolution, false);
@@ -119,7 +120,7 @@ test("a budget step transfers valid history but cuts and output resizes restart 
       return status;
     },
   };
-  const gbuffer = new THREE.RenderTarget();
+  const gbuffer = normalTarget();
   const pass = new Reconstruction(renderer, {} as GPUDevice, native, () => ({} as GPUTexture),
     {targetFps:60,upscaler:"fsr",renderScale:0.75});
   const temporal = new TemporalFilter(12);
@@ -128,10 +129,11 @@ test("a budget step transfers valid history but cuts and output resizes restart 
   const params = new Float32Array(256);
   const frame = () => {
     let transfer = false;
-    pass.render(camera,gbuffer,temporal,[],stats,previous=>{
+    pass.render(camera,temporal,[],stats,previous=>{
       transfer = temporal.dynamicResize;
       if (transfer) assert.equal(previous,undefined,"resized color has no prior contents");
       stats.historyFrames = temporal.prepare(params,scene,camera,null,[]);
+      return gbuffer;
     },false);
     assert.equal(temporal.dynamicResize,false);
     return [status.input[0],transfer,reset];
@@ -230,4 +232,45 @@ test("MRT reconstruction owns its depth and preserves attachment order including
   assert.equal(canResolveAttachments(target,true),false);
   view.dispose();
   target.dispose();
+});
+
+test("joint denoisers receive the shading lobe independently of geometry and motion", () => {
+  const camera = new THREE.PerspectiveCamera();
+  const renderer = {
+    autoClear: true, autoClearColor: true, autoClearDepth: true, coordinateSystem: camera.coordinateSystem,
+    getRenderTarget: () => null, getMRT: () => null, getDrawingBufferSize: () => new THREE.Vector2(640, 400),
+    setRenderTarget() {}, initTexture() {}, render() {},
+  } as unknown as THREE.WebGPURenderer;
+  for (const method of ["dlss-rr", "metalfx-denoised", "dlss"] as const) {
+    const joint = method !== "dlss";
+    const status = { method, reason: null, input: [320,200] as [number,number] };
+    const temporal = new TemporalFilter(12);
+    const expected: (THREE.Texture | undefined)[] = [];
+    const native: ReconstructionAPI = {
+      hasOidn: false, denoiseHdr: () => false, prepareReconstruction: () => status,
+      reconstruct(_color, _output, _depth, normals, _velocity, _movement, _specular, _params, surface, albedo) {
+        assert.equal(normals, expected[0]);
+        assert.equal(surface, expected[1]);
+        assert.equal(albedo, expected[2]);
+        return status;
+      },
+    };
+    const pass = new Reconstruction(renderer, {} as GPUDevice, native, t => t as unknown as GPUTexture,
+      { upscaler: "dlss", denoiser: method === "dlss" ? "dlss-rr" : method });
+    // The provider may negotiate ordinary upscaling after the scene was collected.
+    assert.ok(pass.wantsMaterial);
+    for (const [guide, albedo] of [[true, true], [false, true], [true, false], [false, false]]) {
+      const target = normalTarget(surfaceLayout({ origins: true, vertexMotion: true, guide, albedo }));
+      expected.length = 0;
+      expected.push(target.texture);
+      if (joint) expected.push(target.reflectionSurface, target.materialAlbedo);
+      pass.render(camera, temporal, [], emptyStats(), () => {
+        assert.equal(temporal.joint, joint);
+        return target;
+      }, false);
+      target.dispose();
+    }
+    temporal.dispose();
+    pass.dispose();
+  }
 });

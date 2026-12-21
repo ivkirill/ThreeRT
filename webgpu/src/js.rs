@@ -115,7 +115,12 @@ fn install_reconstruction(c: Ctx, o: Value) {
         let g = gpu()?;
         let textures = std::array::from_fn(|i| u(c,a,i));
         let data = ids(c, arg(a,8), 35);
-        let status = with(|st| reconstruction::encode(g.as_ref(), st, textures, &data))?;
+        // Keep the camera at slot 8. Older callers omit the optional guides.
+        let reflection_surface = u(c,a,9);
+        let material_albedo = u(c,a,10);
+        let status = with(|st| reconstruction::encode(
+            g.as_ref(), st, textures, &data, reflection_surface, material_albedo,
+        ))?;
         Ok(c.str(&status))
     }));
     #[cfg(feature = "oidn")]

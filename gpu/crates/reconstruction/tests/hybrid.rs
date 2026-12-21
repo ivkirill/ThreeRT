@@ -73,6 +73,8 @@ fn frame(g: &Context, size: ReconstructionSize) -> Inputs {
         normal_id: texture(g, size.input, Rgba16Float, Usage::empty()),
         movement: None,
         specular: None,
+        reflection_surface: None,
+        material_albedo: None,
     }
 }
 

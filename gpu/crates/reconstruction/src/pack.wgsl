@@ -1,7 +1,7 @@
 // Convert Three's WebGPU projection to the same reverse infinite depth
 // and current-to-previous, unjittered pixel motion as the live renderer.
 struct Params {
-  depth: vec4f, // standard projection z coefficients, reserved, has reflection hits
+  depth: vec4f, // standard projection z coefficients, has shading guide, has reflection hits
 }
 struct Movement { x: vec4f, y: vec4f, z: vec4f, info: vec4f }
 @group(0) @binding(0) var<uniform> params: Params;
@@ -11,6 +11,8 @@ struct Movement { x: vec4f, y: vec4f, z: vec4f, info: vec4f }
 @group(0) @binding(4) var normalId: texture_2d<f32>;
 @group(0) @binding(5) var<storage,read> movements: array<Movement>;
 @group(0) @binding(6) var mirror: texture_2d<f32>;
+@group(0) @binding(7) var reflectionSurface: texture_2d<f32>;
+@group(0) @binding(8) var materialAlbedo: texture_2d<u32>;
 
 @vertex fn triangle(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
@@ -64,17 +66,41 @@ struct Guides {
   @location(4) hit: f32,
 }
 
-@fragment fn guides(@builtin(position) p: vec4f) -> Guides {
-  let q = vec2u(p.xy);
+fn packGuides(q: vec2u, albedo: vec2u) -> Guides {
   let m = info(q);
-  // Motion rows tag materials that cannot reuse camera color as -1 - rgb.
-  // Their albedo is still valid for the denoiser.
-  let color = select(m.z, -1.0 - m.z, m.z < 0.0);
-  let rgb = unpack4x8unorm(u32(color)).rgb;
-  let xy = textureLoad(normalId,q,0).xy;
+  var diffuse: vec3f;
+  var spec: vec3f;
+  if ((albedo.y >> 24u) == 255u && m.y >= 0.0) {
+    // The material already removed the metallic contribution from diffuse.
+    diffuse = unpack4x8unorm(albedo.x).rgb;
+    spec = unpack4x8unorm(albedo.y).rgb;
+  } else {
+    // Motion rows tag materials that cannot reuse camera color as -1 - rgb.
+    // Their albedo is still valid for the denoiser.
+    let color = select(m.z, -1.0 - m.z, m.z < 0.0);
+    let rgb = unpack4x8unorm(u32(color)).rgb;
+    diffuse = rgb * (1.0 - m.w);
+    spec = mix(vec3f(0.04), rgb, saturate(m.w));
+  }
+  // The material lobe refines shading only. Identity and overlay selection
+  // always come from the geometry and its movement row.
+  var lobe = vec3f(textureLoad(normalId,q,0).xy, m.y);
+  if (params.depth.z > 0.0 && m.y >= 0.0) {
+    let surface = textureLoad(reflectionSurface,q,0).xyz;
+    if (surface.z >= 0.0) { lobe = surface; }
+  }
+  let xy = lobe.xy;
   let z = 1.0 - abs(xy.x) - abs(xy.y);
   let n = normalize(vec3f(xy + select(vec2f(-1),vec2f(1),xy >= vec2f(0))*min(z,0.0), z));
-  let spec = mix(vec3f(0.04), rgb, saturate(m.w));
   let hit = clamp(textureLoad(mirror,q,0).a * params.depth.w,0.0,65504.0);
-  return Guides(vec4f(rgb*(1.0-m.w),1),vec4f(spec,1),vec4f(n,1),saturate(m.y),hit);
+  return Guides(vec4f(diffuse,1),vec4f(spec,1),vec4f(n,1),saturate(lobe.z),hit);
+}
+
+@fragment fn guides(@builtin(position) p: vec4f) -> Guides {
+  return packGuides(vec2u(p.xy), vec2u(0));
+}
+
+@fragment fn guidesWithMaterial(@builtin(position) p: vec4f) -> Guides {
+  let q = vec2u(p.xy);
+  return packGuides(q, textureLoad(materialAlbedo,q,0).xy);
 }

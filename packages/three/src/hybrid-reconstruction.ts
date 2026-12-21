@@ -1,6 +1,7 @@
 import * as THREE from "three/webgpu";
 import { ivec2, screenCoordinate, textureLoad } from "three/tsl";
 import type { HybridOptions, HybridStats } from "./hybrid.ts";
+import type { NormalTarget } from "./hybrid-gbuffer.ts";
 import type { TemporalFilter } from "./hybrid-temporal.ts";
 import { viewUpscaler } from "./hybrid-options.ts";
 import { ViewBudget, ViewTimer, type ViewTiming } from "./hybrid-resolution.ts";
@@ -17,7 +18,8 @@ export interface ReconstructionAPI {
   readonly viewTiming?: ViewTiming;
   prepareReconstruction(mode: string, iw: number, ih: number, w: number, h: number): Status;
   reconstruct(color: GPUTexture, output: GPUTexture, depth: GPUTexture, normals: GPUTexture,
-    velocity: GPUTexture | undefined, movement: GPUBuffer | undefined, specular: GPUTexture | undefined, camera: Float32Array): Status;
+    velocity: GPUTexture | undefined, movement: GPUBuffer | undefined, specular: GPUTexture | undefined,
+    camera: Float32Array, reflectionSurface?: GPUTexture, materialAlbedo?: GPUTexture): Status;
   denoiseHdr(color: GPUTexture, exposure: number): boolean;
 }
 
@@ -87,10 +89,14 @@ export class Reconstruction {
     this.material.fragmentNode = textureLoad(this.mode === "off" ? this.single.texture : this.output, ivec2(screenCoordinate));
   }
 
+  get wantsMaterial() {
+    return this.mode === "dlss-rr" || this.mode === "metalfx-denoised";
+  }
+
   reset() { this.frame = 0; }
 
-  render(camera: THREE.Camera, gbuffer: THREE.RenderTarget, temporal: TemporalFilter | undefined,
-      outputs: GPUTexture[], stats: HybridStats, draw: (previousColor?: GPUTexture) => void, medium: boolean) {
+  render(camera: THREE.Camera, temporal: TemporalFilter | undefined,
+      outputs: GPUTexture[], stats: HybridStats, draw: (previousColor?: GPUTexture) => NormalTarget, medium: boolean) {
     const { renderer, output, params, get, native } = this;
     const target = renderer.getRenderTarget();
     // Do not consume an application's depth attachment, viewport or prior draw.
@@ -197,13 +203,15 @@ export class Reconstruction {
     const local = request && this.prepared?.method === "temporal" ? request.jitter : undefined;
     const dx = local ? local.x : phase ? (this.frame & 1 ? 0.25 : -0.25) : jitter ? halton(i,2) : 0;
     const dy = local ? local.y : phase ? (this.frame & 2 ? 0.25 : -0.25) : jitter ? halton(i,3) : 0;
+    const joint = this.prepared?.method === "dlss-rr" || this.prepared?.method === "metalfx-denoised";
     if (temporal) {
       temporal.dynamicResize = resize;
       temporal.jitter.set(dx,dy);
-      temporal.joint = this.prepared?.method === "dlss-rr" || this.prepared?.method === "metalfx-denoised";
+      temporal.joint = joint;
     }
     const measuring = this.timer?.begin(this.budget);
     let completed = false;
+    let gbuffer: NormalTarget;
     try {
       try {
         if (jitter) {
@@ -215,7 +223,7 @@ export class Reconstruction {
         renderer.setRenderTarget(input);
         // The G-buffer and ray dispatch complete before the main draw clears
         // this target. Its last linear HDR color can be sampled in place.
-        draw(this.frame ? get(source) : undefined);
+        gbuffer = draw(this.frame ? get(source) : undefined);
       } finally {
         camera.projectionMatrix.copy(this.projection);
         camera.projectionMatrixInverse.copy(this.inverse);
@@ -239,7 +247,9 @@ export class Reconstruction {
         const dispatched = this.prepared.method !== "temporal";
         if (dispatched) {
           this.prepared = native.reconstruct(color, get(output), get(gbuffer.depthTexture!), get(gbuffer.texture),
-            temporal?.velocity, temporal?.motion.rows.buffer, outputs[2], params);
+            temporal?.velocity, temporal?.motion.rows.buffer, outputs[2], params,
+            joint && gbuffer.reflectionSurface ? get(gbuffer.reflectionSurface) : undefined,
+            joint && gbuffer.materialAlbedo ? get(gbuffer.materialAlbedo) : undefined);
         }
         // A matched motion pass has the application's original velocity and
         // depth even for surfaces which did not contribute to ray lighting.

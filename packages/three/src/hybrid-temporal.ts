@@ -7,6 +7,8 @@ import { resizeHistory } from "./hybrid-regrid.ts";
 import * as THREE from "three/webgpu";
 import { instanceIndex, uniform, vec4 } from "three/tsl";
 import { classifyHistory, historyCoordinates, reflectionHistory } from "./hybrid-history.ts";
+import { skyMotionControl } from "./hybrid-environment.ts";
+import { SkyHistory, skyMotionWGSL } from "./hybrid-sky-motion.ts";
 import { historyControl, LightRegions, MotionRegions, regionFloats, regionStart, regionWGSL } from "./hybrid-relight.ts";
 import type { IrradianceProbes } from "./hybrid-probe-cache.ts";
 import { LightHistory } from "./hybrid-light-history.ts";
@@ -172,6 +174,8 @@ function colorMorphs(mesh: THREE.InstancedMesh, material: THREE.Material) {
 
 export class MotionTable {
   classifyReflections = false;
+  // A replayed bundle can bypass the per-draw visibility callback.
+  hasBundle = false;
   readonly rows = new Rows(16);
   readonly bounds = new MotionRegions();
   private objects = new WeakMap<THREE.Object3D, MotionBatch>();
@@ -205,6 +209,7 @@ export class MotionTable {
       this.next = 0;
     }
     this.count = this.records = this.moving = 0;
+    this.hasBundle = false;
     this.bounds.begin();
     this.rows.begin();
     // Leave a gap so neither scalar nor packed copies can use a pose
@@ -556,6 +561,7 @@ export const temporalWGSL = ({
   bounce, adaptive, deformed, cache, guide, filterIrradiance, independent,
 }: TemporalOptions) => /* wgsl */ `
 ${historyCoordinates}
+${skyMotionWGSL}
 ${deformed ? `@group(0) @binding(${motionBinding}) var vertexDelta: texture_2d<f32>;` : ""}
 fn previousPose(p:vec2i, world:vec3f) -> vec4f {
   return vec4f(world${deformed ? " + textureLoad(vertexDelta,p,0).xyz" : ""},1);
@@ -587,8 +593,6 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
     let prevClip = params.prevClipFromWorld * prevWorld;
     let prevNdc = prevClip.xyz / max(0.000001,prevClip.w);
     let prevPixel = (prevNdc.xy * vec2f(0.5,-0.5) + 0.5) * vec2f(size);
-    // Only a projected position contains jitter. Keep the sky and
-    // receivers without a previous view at zero motion.
     velocity = historyVelocity(prevPixel - (vec2f(px) + 0.5));
     if (params.history.y > 0.0 && prevClip.w > 0.0 && prevNdc.z >= 0.0 && prevNdc.z < 1.0 &&
         all(prevPixel >= vec2f(0)) && all(prevPixel < vec2f(size))) {
@@ -616,6 +620,10 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
         }` : ""}
       }
     }
+  } else if (z == 1.0 && params.skyMotion > 0.0) {
+    // Only supply motion to reconstruction. Keep ID zero and age one
+    // so the background cannot inherit a receiver's lighting or color.
+    velocity = skyVelocity(px,size);
   }
   ${adaptive && bounce ? `if (row.skipReflection${guide ? " || (surface.z >= 0.0 && surface.w < 0.0)" : ""}) { flags |= SKIP_REFLECTION; }` : ""}
   textureStore(newGuide, px, vec4u(bitcast<u32>(z), pack2x16snorm(attr.xy), id, age${guide ? " | tag" : ""}));
@@ -832,6 +840,7 @@ export class TemporalFilter {
   private frame = 0;
   private historyFrames = 0;
   private readonly shadowIds = [-1, -1, -1];
+  private readonly sky = new SkyHistory();
   velocity?: GPUTexture;
 
   constructor(limit: number, accumulateLighting = true, validateColor = false, packCopies = !validateColor) {
@@ -875,7 +884,7 @@ export class TemporalFilter {
     this.historyFrames = 0;
   }
 
-  prepare(params: Float32Array, scene: THREE.Scene, camera: THREE.Camera, target: THREE.RenderTarget | null, lights: THREE.Light[], sceneLights?: readonly THREE.Light[], emission = false) {
+  prepare(params: Float32Array, scene: THREE.Scene, camera: THREE.Camera, target: THREE.RenderTarget | null, lights: THREE.Light[], sceneLights?: readonly THREE.Light[], emission = false, sky?: THREE.Texture) {
     // Local light regions feed the motion guides even when a provider
     // owns the denoised image. Only our own filter consumes probe data.
     const scoped = params.length >= regionStart + regionFloats;
@@ -908,6 +917,8 @@ export class TemporalFilter {
     // A radiance change doesn't invalidate geometric motion.
     const frame = this.frame++;
     params[historyControl+3] = Number(this.hasPreviousView);
+    const stableSky = this.sky.update(scene, this.motion.hasBundle ? undefined : sky);
+    params[skyMotionControl] = Number(this.hasPreviousView && stableSky && !this.rotation.equals(this.current));
     this.camera = camera;
     this.target = target;
     this.scene = scene;

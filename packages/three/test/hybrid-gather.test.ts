@@ -1,3 +1,4 @@
+import { surfaceLayout } from "../src/hybrid-gbuffer.ts";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import * as T from "three/webgpu";
@@ -92,6 +93,7 @@ function fixture() {
     deformations,
     shadows: true,
     traceReflections: true,
+    materialGuides: false,
     maxShadowLights: 3,
     worldEffects: true,
     bounce: true,
@@ -555,7 +557,7 @@ test("NormalMaterials per-frame cache reuses synced receiver within a frame and 
   const m = new T.MeshStandardMaterial({ roughness: 0.3, normalMap: map });
   const g = new T.PlaneGeometry();
   const normals = new NormalMaterials();
-  normals.begin(false, false, new Set([m]), true);
+  normals.begin(surfaceLayout({ guide: true }), { reflectionSurfaces: new Set([m]) }, true);
   const first = normals.get(m, g, false) as T.MeshStandardNodeMaterial;
   assert.equal(first.roughness, 0.3);
   assert.equal(first.normalMap, map);
@@ -564,7 +566,7 @@ test("NormalMaterials per-frame cache reuses synced receiver within a frame and 
   normals.end();
   // Next frame picks up unversioned edits.
   m.roughness = 0.7;
-  normals.begin(false, false, new Set([m]), true);
+  normals.begin(surfaceLayout({ guide: true }), { reflectionSurfaces: new Set([m]) }, true);
   const second = normals.get(m, g, false) as T.MeshStandardNodeMaterial;
   assert.equal(second, first);
   assert.equal(second.roughness, 0.7);
@@ -573,6 +575,31 @@ test("NormalMaterials per-frame cache reuses synced receiver within a frame and 
   map.dispose();
   m.dispose();
   g.dispose();
+});
+
+test("albedo demand survives cached draws independently of reflection eligibility", () => {
+  const { scene, frame, draws, input } = fixture();
+  const material = new T.MeshStandardMaterial({ roughness: 1 });
+  const mesh = new T.Mesh(new T.BoxGeometry(), material);
+  scene.add(mesh);
+  input.traceReflections = false;
+  frame();
+  assert.equal(draws.albedoSurfaces.size, 0);
+  input.materialGuides = true;
+  assert.equal(frame().reflectionGuide, false);
+  assert.ok(draws.albedoSurfaces.has(material));
+  material.transparent = true;
+  frame();
+  assert.equal(draws.albedoSurfaces.size, 0);
+  material.transparent = false;
+  frame();
+  assert.ok(draws.albedoSurfaces.has(material));
+  mesh.onBeforeRender = () => {};
+  frame();
+  assert.equal(draws.albedoSurfaces.size, 0);
+  draws.dispose();
+  mesh.geometry.dispose();
+  material.dispose();
 });
 
 test("retained opaque classification cache invalidates immediately on unversioned mesh and material edits", () => {

@@ -1,8 +1,9 @@
+import { displaySurface, fitsSurface, normalTarget, surfaceLayout } from "../src/hybrid-gbuffer.ts";
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import * as T from "three/webgpu";
 import { context, Fn, time, uniform, vec3, vec4, viewportTexture } from "three/tsl";
-import { normalMRT, normalTarget, NormalMaterials, paneMRT } from "../src/hybrid-prepass.ts";
+import { NormalMaterials, paneMRT } from "../src/hybrid-prepass.ts";
 import { HitTextures } from "../src/hybrid-surface.ts";
 import { reflectionInput, receiverRoughness, untracedEnvironment, usesShadowMask, zeroReflection } from "../src/hybrid-receiver.ts";
 import { rayTracingOptions } from "../src/hybrid-options.ts";
@@ -39,31 +40,50 @@ test("the per-view guide switch preserves reflection samples and rejects non-boo
   assert.throws(() => rayTracingOptions({ reflectionGuide: "false" as never }), /reflectionGuide/);
 });
 
-test("the reflection attachment follows the named MRT outputs without changing normal and motion addresses", () => {
+test("named MRT layouts keep stable identities and motion addresses", () => {
   assert.ok(paneMRT.has("output"));
-  const layouts = new Set<ReturnType<typeof normalMRT>>([paneMRT]);
+  const layouts = new Set<typeof paneMRT>([paneMRT]);
   for (const origins of [false, true])
-    for (const motion of [false, true])
-      for (const guide of [false, true]) {
-        const target = normalTarget(origins, motion, guide);
-        const outputs = normalMRT(origins, motion, guide);
-        const names = [
-          "output",
-          ...(origins ? ["shadowDelta"] : []),
-          ...(motion ? ["vertexDelta"] : []),
-          ...(guide ? ["reflectionSurface"] : []),
-        ];
-        assert.deepEqual(
-          target.textures.map(t => t.name),
-          names
-        );
-        assert.ok(outputs);
-        assert.ok(!layouts.has(outputs));
-        layouts.add(outputs);
-        for (const name of names) assert.ok(outputs.has(name));
-        assert.equal(normalMRT(origins, motion, guide), outputs);
-        target.dispose();
-      }
+    for (const vertexMotion of [false, true])
+      for (const guide of [false, true])
+        for (const albedo of [false, true]) {
+          const request = { origins, vertexMotion, guide, albedo };
+          const layout = surfaceLayout(request);
+          const target = normalTarget(layout);
+          const names = [
+            "output",
+            ...(origins ? ["shadowDelta"] : []),
+            ...(vertexMotion ? ["vertexDelta"] : []),
+            ...(guide ? ["reflectionSurface"] : []),
+            ...(albedo ? ["materialAlbedo"] : []),
+          ];
+          assert.deepEqual(target.textures.map(t => t.name), names);
+          for (const key of ["shadowDelta", "vertexDelta", "reflectionSurface", "materialAlbedo"] as const)
+            assert.equal(target[key], target.textures.find(t => t.name === key));
+          if (albedo) {
+            assert.equal(target.materialAlbedo!.type, T.UnsignedIntType);
+            assert.equal(target.materialAlbedo!.format, T.RGIntegerFormat);
+          }
+          assert.equal(layout.bytesPerSample, 8 * names.length);
+          assert.ok(!layouts.has(layout.mrt));
+          layouts.add(layout.mrt);
+          for (const name of names) assert.ok(layout.mrt.has(name));
+          assert.equal(surfaceLayout(request), layout);
+          target.dispose();
+        }
+  assert.equal(layouts.size, 17);
+});
+
+test("display guides respect negotiated demand and both attachment limits", () => {
+  const base = surfaceLayout({ origins: true, vertexMotion: true, guide: true });
+  const limits = { maxColorAttachments: 5, maxColorAttachmentBytesPerSample: 40 };
+  const full = displaySurface(base, limits, true, true);
+  assert.ok(full.albedo && full.guide && full.origins && full.vertexMotion);
+  assert.ok(fitsSurface(full, limits));
+  assert.equal(displaySurface(base, limits, false, true), base);
+  assert.equal(displaySurface(base, limits, true, false), base);
+  assert.equal(displaySurface(base, { ...limits, maxColorAttachments: 4 }, true, true), base);
+  assert.equal(displaySurface(base, { ...limits, maxColorAttachmentBytesPerSample: 32 }, true, true), base);
 });
 
 test("a mapped or animated roughness can differ per pixel without rewriting any motion rows", () => {
@@ -77,7 +97,7 @@ test("a mapped or animated roughness can differ per pixel without rewriting any 
   motion.classifyReflections = true;
   const mesh = new T.Mesh(geo, node);
   const prepass = new NormalMaterials();
-  prepass.begin(false, false, new Set<T.Material>([mapped, node]));
+  prepass.begin(surfaceLayout({ guide: true }), { reflectionSurfaces: new Set<T.Material>([mapped, node]) });
   motion.begin();
   const row = motion.register(mesh, 1);
   assert.equal(row.skipReflection, false);
@@ -115,7 +135,7 @@ test("opaque dielectrics can omit base color until a change in metalness or cove
   });
   const g = new T.PlaneGeometry();
   const normals = new NormalMaterials();
-  normals.begin(false, false, new Set([m]));
+  normals.begin(surfaceLayout({ guide: true }), { reflectionSurfaces: new Set([m]) });
   const proxy = normals.get(m, g, false) as T.MeshStandardNodeMaterial;
   assert.equal(proxy.normalMap, map);
   assert.equal(proxy.map, null);
@@ -172,7 +192,7 @@ test("coated cutouts preserve their source graph, motion and custom shadow origi
   m.outputNode = vec4(1);
   const normals = new NormalMaterials();
   const g = new T.PlaneGeometry();
-  normals.begin(true, true, new Set([m]));
+  normals.begin(surfaceLayout({ origins: true, vertexMotion: true, guide: true }), { reflectionSurfaces: new Set([m]) });
   const p = normals.get(m, g, true, undefined, false, { delta: vec3(0.2) });
   assert.equal(p.alphaTest, 0.4);
   assert.ok(p.mrtNode && p.mrtNode.has("reflectionSurface"));

@@ -1,3 +1,4 @@
+import { surfaceLayout } from "../src/hybrid-gbuffer.ts";
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import * as T from "three/webgpu";
@@ -13,7 +14,7 @@ test("the reflection attachment coexists with vertex motion, shadow origins and 
   material.normalNode = vec3(.1, 0, 1).normalize();
   material.roughnessNode = positionWorld.x.abs().saturate();
   material.receivedShadowPositionNode = positionWorld;
-  pass.begin(true, true, new Set([material]));
+  pass.begin(surfaceLayout({ origins: true, vertexMotion: true, guide: true }), { reflectionSurfaces: new Set([material]) });
   const draw = () => pass.get(material, geo, false, undefined, false, { delta });
   const first = draw();
   for (const name of ["shadowDelta", "vertexDelta", "reflectionSurface"]) assert.ok(first.mrtNode?.has(name));
@@ -23,7 +24,7 @@ test("the reflection attachment coexists with vertex motion, shadow origins and 
   assert.ok(first.mrtNode?.has("vertexDelta"));
   assert.ok(first.mrtNode?.has("reflectionSurface"));
   pass.end();
-  pass.begin(true, true);
+  pass.begin(surfaceLayout({ origins: true, vertexMotion: true }));
   assert.ok(!draw().mrtNode?.has("reflectionSurface"));
   pass.end();
   pass.dispose();

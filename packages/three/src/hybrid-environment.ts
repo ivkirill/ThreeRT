@@ -14,8 +14,11 @@ export interface EnvironmentGradient {
 
 export const gradientStart = regionStart + regionFloats;
 export const gradientFloats = 12;
+// The camera background is independent of the light environment. Reuse
+// the padding after the direction without changing the uniform layout.
+export const skyMotionControl = gradientStart + 11;
 export const gradientFields = /* wgsl */ `
-  horizon: vec4f, forwardTint: vec4f, forwardDirection: vec4f,
+  horizon: vec4f, forwardTint: vec4f, forwardDirection: vec3f, skyMotion: f32,
 `;
 
 function validColor(c?: T.Color) {

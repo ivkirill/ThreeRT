@@ -21,6 +21,12 @@ pub struct Inputs {
     pub normal_id: Texture,
     pub movement: Option<Buffer>,
     pub specular: Option<Texture>,
+    /// Optional RGBA16F shading guide. XY is the octahedral world normal,
+    /// Z is linear roughness or negative to use the geometric fallback.
+    pub reflection_surface: Option<Texture>,
+    /// RG32Uint with two packed UNORM colors. Diffuse includes the metalness
+    /// attenuation. The high byte of directional specular is 255 when valid.
+    pub material_albedo: Option<Texture>,
 }
 
 pub struct Camera {
@@ -68,8 +74,15 @@ impl Inputs {
             ensure!(
                 rgba(&self.normal_id)
                     && self.velocity.as_ref().is_some_and(rgba)
-                    && self.specular.as_ref().is_none_or(rgba),
+                    && self.specular.as_ref().is_none_or(rgba)
+                    && self.reflection_surface.as_ref().is_none_or(rgba),
                 "invalid motion, normal or reflection input"
+            );
+            ensure!(
+                self.material_albedo
+                    .as_ref()
+                    .is_none_or(|t| valid(t, size.input) && t.format() == Rg32Uint),
+                "expected a sampleable RG32Uint material albedo at input resolution"
             );
             ensure!(
                 self.movement
@@ -120,6 +133,7 @@ impl Pack {
         entry: &str,
         formats: &[wgpu::TextureFormat],
         size: [u32; 2],
+        share_targets: Option<&Pack>,
     ) -> Self {
         let targets: Vec<_> = formats.iter().map(|&format| Some(format.into())).collect();
         let pipeline = g
@@ -145,6 +159,12 @@ impl Pack {
                 multiview_mask: None,
                 cache: g.cache(),
             });
+        if let Some(other) = share_targets {
+            return Self {
+                pipeline,
+                signals: other.signals.clone(),
+            };
+        }
         let signals = formats
             .iter()
             .map(|&format| {
@@ -206,9 +226,38 @@ impl Pack {
     }
 }
 
+// Both guide variants write the same targets. Compile each layout only when
+// requested, so a view without material albedo needs no integer texture.
+struct GuidePipelines {
+    module: wgpu::ShaderModule,
+    size: [u32; 2],
+    plain: Option<Pack>,
+    material: Option<Pack>,
+}
+
+impl GuidePipelines {
+    fn select(&mut self, g: &Context, material: bool) -> &Pack {
+        let (active, other, entry) = if material {
+            (&mut self.material, &self.plain, "guidesWithMaterial")
+        } else {
+            (&mut self.plain, &self.material, "guides")
+        };
+        active.get_or_insert_with(|| {
+            Pack::new(
+                g,
+                &self.module,
+                entry,
+                &[Rgba8Unorm, Rgba8Unorm, Rgba16Float, R16Float, R16Float],
+                self.size,
+                other.as_ref(),
+            )
+        })
+    }
+}
+
 struct Signals {
     base: Pack,
-    guides: Option<Pack>,
+    guides: Option<GuidePipelines>,
 }
 
 struct Bindings {
@@ -228,7 +277,9 @@ impl Bindings {
             || (self.guides.is_some()
                 && (old.normal_id != next.normal_id
                     || old.movement != next.movement
-                    || old.specular != next.specular))
+                    || old.specular != next.specular
+                    || old.reflection_surface != next.reflection_surface
+                    || old.material_albedo != next.material_albedo))
     }
 }
 
@@ -239,38 +290,41 @@ impl Signals {
             source: wgpu::ShaderSource::Wgsl(include_str!("pack.wgsl").into()),
         });
         let mut formats = vec![Rgba16Float, R32Float, Rg16Float, R8Unorm];
-        let guides = joint.then(|| {
+        if joint {
             formats.extend([Rgba16Float, R8Unorm]);
-            Pack::new(
-                g,
-                &module,
-                "guides",
-                &[Rgba8Unorm, Rgba8Unorm, Rgba16Float, R16Float, R16Float],
-                size.input,
-            )
-        });
+        }
         let base = Pack::new(
             g,
             &module,
             if joint { "joint" } else { "upscale" },
             &formats,
             size.input,
+            None,
         );
+        let guides = joint.then_some(GuidePipelines {
+            module,
+            size: size.input,
+            plain: None,
+            material: None,
+        });
         Self { base, guides }
     }
 
-    fn bind(&self, g: &Context, t: Inputs, z: [f32; 2]) -> Bindings {
+    fn bind(&mut self, g: &Context, t: Inputs, z: [f32; 2]) -> Bindings {
+        let present = |texture: &Option<Texture>| {
+            if texture.is_some() {
+                1.0f32.to_bits()
+            } else {
+                0
+            }
+        };
         let uniform = constants(
             g,
             &[
                 z[0].to_bits(),
                 z[1].to_bits(),
-                0,
-                if t.specular.is_some() {
-                    1.0f32.to_bits()
-                } else {
-                    0
-                },
+                present(&t.reflection_surface),
+                present(&t.specular),
             ],
         );
         let params = wgpu::BindGroupEntry {
@@ -287,22 +341,27 @@ impl Signals {
             tex(2, &depth),
             tex(3, &motion),
         ];
-        let guides = if let Some(pack) = &self.guides {
+        let guides = if let Some(pipelines) = &mut self.guides {
             normal = view(&t.normal_id);
+            let surface = t.reflection_surface.as_ref().map(view);
+            let mirror = view(t.specular.as_ref().unwrap_or(&t.color));
+            let albedo = t.material_albedo.as_ref().map(view);
             let movements = wgpu::BindGroupEntry {
                 binding: 5,
                 resource: t.movement.as_ref().unwrap().as_entire_binding(),
             };
             entries.extend([tex(4, &normal), movements.clone()]);
-            Some(pack.bind(
-                g,
-                &[
-                    params,
-                    tex(4, &normal),
-                    movements,
-                    tex(6, &view(t.specular.as_ref().unwrap_or(&t.color))),
-                ],
-            ))
+            let mut guides = vec![
+                params,
+                tex(4, &normal),
+                movements,
+                tex(6, &mirror),
+                tex(7, surface.as_ref().unwrap_or(&normal)),
+            ];
+            if let Some(v) = &albedo {
+                guides.push(tex(8, v));
+            }
+            Some(pipelines.select(g, albedo.is_some()).bind(g, &guides))
         } else {
             None
         };
@@ -551,7 +610,11 @@ impl View {
             Provider::Fallback => unreachable!(),
             Provider::Upscale(_, p) => p.encode(frame, encoder),
             Provider::Joint(p) => {
-                let guides = s.guides.as_ref().unwrap();
+                let guides = s
+                    .guides
+                    .as_mut()
+                    .unwrap()
+                    .select(g, bindings.inputs.material_albedo.is_some());
                 guides.encode(encoder, bindings.guides.as_ref().unwrap());
                 let a = &guides.signals;
                 p.encode(

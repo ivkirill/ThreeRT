@@ -445,6 +445,7 @@ if (!log.includes("hardware ray queries: true")) {
     }
     assert.ok(wider > 500, "missing filtered lobe " + channel);
   }
+  await runFixture("material-guide", /material guide checks passed/);
   await runFixture("receiver", /reflection surface checks passed/);
   for (const name of ["mapped", "uniform", "product", "implicit", "override", "restored", "groups", "output", "callback", "wrapped", "function"]) {
     equivalent("receiver-scalar", "receiver-" + name);

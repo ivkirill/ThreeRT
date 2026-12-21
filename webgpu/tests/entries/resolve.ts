@@ -2,6 +2,7 @@
 import * as T from "three/webgpu";
 import {mrt,output,pass,positionWorld,uniform,vec4,velocity} from "three/tsl";
 import type {createMotionResolve,HybridStats} from "@threert/three/hybrid";
+import {surfaceLayout} from "../../../packages/three/src/hybrid-gbuffer.ts";
 import {NormalMaterials} from "../../../packages/three/src/hybrid-prepass.ts";
 declare const __native:{sys:{shot(path:string):void}};
 const renderer=new T.WebGPURenderer({antialias:false}) as T.WebGPURenderer & {
@@ -34,13 +35,14 @@ const mat=new T.MeshStandardNodeMaterial();
 const side=uniform(1);
 mat.roughnessNode=positionWorld.x.mul(side).greaterThan(0).select(.75,.125);
 const normals=new NormalMaterials();
-normals.begin(false,false,new Set([mat]));
+const layout=surfaceLayout({guide:true});
+normals.begin(layout,{reflectionSurfaces:new Set([mat])});
 const plane=new T.PlaneGeometry(10,10);
 const prepass=normals.get(mat,plane,true);
 const guideMesh=new T.Mesh(plane,prepass);
 guideScene.add(guideMesh);
 const guide=pass(guideScene,cam);
-guide.setMRT(mrt({output,reflectionSurface:vec4(0,0,-1,0)}));
+guide.setMRT(layout.mrt);
 const preview=new T.RenderPipeline(renderer,vec4(guide.getTextureNode("reflectionSurface").bbb,1));
 // A slanted grille thinner than one render sample. Vary subpixel
 // coverage across scanlines, then pull the entire grille out of view.

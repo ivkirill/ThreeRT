@@ -195,10 +195,11 @@ class GPURayScene extends GPUObjectBase {
     return JSON.parse(N.prepareReconstruction(this._id, mode, iw, ih, w, h));
   }
   reconstruct(color: GPUTexture, output: GPUTexture, depth: GPUTexture, normals: GPUTexture,
-      velocity: GPUTexture | undefined, movement: GPUBuffer | undefined, specular: GPUTexture | undefined, camera: Float32Array) {
+      velocity: GPUTexture | undefined, movement: GPUBuffer | undefined, specular: GPUTexture | undefined,
+      camera: Float32Array, reflectionSurface?: GPUTexture, materialAlbedo?: GPUTexture) {
     if (wbOps) flushWriteBatch();
     return JSON.parse(N.reconstruct(this._id, color._id, output._id, depth._id, normals._id,
-      velocity?._id ?? 0, movement?._id ?? 0, specular?._id ?? 0, camera));
+      velocity?._id ?? 0, movement?._id ?? 0, specular?._id ?? 0, camera, reflectionSurface?._id ?? 0, materialAlbedo?._id ?? 0));
   }
   denoiseHdr(color: GPUTexture, exposure: number) { return !!N.denoiseHdr?.(color._id, exposure); }
   get version() { return this.updates.version; }
