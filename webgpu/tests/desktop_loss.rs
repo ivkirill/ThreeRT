@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_os = "windows"))]
 
 use threert_webgpu as webgpu;
 use webgpu::gpu::{is_lost, retire_lost_device};
@@ -11,7 +11,11 @@ fn replace_destroyed_device_between_pages() {
         retire_lost_device();
         assert!(std::sync::Arc::ptr_eq(&webgpu::init(&opts).unwrap(), &gpu));
         gpu.device.destroy();
-        webgpu::poll();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !is_lost() && std::time::Instant::now() < deadline {
+            webgpu::poll();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         assert!(is_lost());
         assert!(webgpu::init(&opts).is_err());
         retire_lost_device();
