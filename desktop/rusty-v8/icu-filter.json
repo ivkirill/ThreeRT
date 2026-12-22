@@ -6,7 +6,21 @@
       "en_US",
       "en_GB",
       "ru",
-      "ru_RU"
+      "ru_RU",
+      "de",
+      "de_DE",
+      "de_AT",
+      "de_CH",
+      "es",
+      "es_ES",
+      "es_419",
+      "es_MX",
+      "pt",
+      "pt_PT",
+      "pt_BR",
+      "it",
+      "it_IT",
+      "it_CH"
     ],
     "includeChildren": false
   },

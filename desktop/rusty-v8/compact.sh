@@ -24,8 +24,19 @@ export CFLAGS="-O1" CXXFLAGS="-O1"
 "$out/source/runConfigureICU" MacOSX --disable-tests --disable-samples --disable-extras --disable-shared --enable-static --with-data-packaging=archive >configure.log 2>&1 || { tail -14 configure.log; exit 1; }
 nice -n 10 make -j3 >make.log 2>&1 || { tail -15 make.log |cut -c1-144; exit 1; }
 bin/icupkg -l data/out/icudt77l.dat > "$out/resources.txt"
-for resource in ru.res en.res coll/ru.res zone/ru.res curr/ru.res; do
-    grep -Fxq "$resource" "$out/resources.txt"
+for lang in ru en de es pt it; do
+    for prefix in "" curr/ zone/; do
+        grep -Fxq "$prefix$lang.res" "$out/resources.txt" || {
+            echo "Missing ICU resource $prefix$lang.res" >&2
+            exit 1
+        }
+    done
+done
+for resource in coll/ru.res es_419.res es_MX.res pt_PT.res pt_BR.res; do
+    grep -Fxq "$resource" "$out/resources.txt" || {
+        echo "Missing ICU resource $resource" >&2
+        exit 1
+    }
 done
 cp data/out/icudt77l.dat "$out/icudt77l.dat"
 shasum -a 256 "$out/icudt77l.dat"

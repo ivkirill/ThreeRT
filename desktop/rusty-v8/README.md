@@ -25,7 +25,7 @@ cargo build --release --lib -j 7
 cargo test --locked --release -p jsc --test adapter
 ```
 
-The optional CLT patch lets Chromium discover the installed command-line SDK. Apply it only to the build submodule inside the temporary checkout. To use the full locale set, pass the trusted icudtl.dat from deno_core_icudata 0.77.0 instead of the compact package. The compact profile keeps Russian and English formatting and removes dictionary-based segmentation for other languages. Ship the applicable V8, ICU and third-party notices with binaries.
+The optional CLT patch lets Chromium discover the installed command-line SDK. Apply it only to the build submodule inside the temporary checkout. To use the full locale set, pass the trusted icudtl.dat from deno_core_icudata 0.77.0 instead of the compact package. The compact profile includes Russian, English, German, Spanish, Portuguese and Italian. It keeps regional formatting for en-US, en-GB, ru-RU, de-DE, de-AT, de-CH, es-ES, es-419, es-MX, pt-BR, pt-PT, it-IT and it-CH. The profile controls Intl data. The host supplies translated text. Dictionary-based segmentation for other languages is excluded. Use a separate Cargo target directory for each ICU package to keep builds isolated. Ship the applicable V8, ICU and third-party notices with binaries.
 
 The generated package uses the engine's WebGPU and runtime sources with a portable argument decoder. Its Cargo configuration forces a source build, strips native debug symbols and disables Temporal. Pointer compression is a Cargo feature to keep the C++ and Rust representations consistent. V8 still includes WebAssembly, Maglev, TurboFan and Intl. The default engine build and JavaScriptCore backend are separate.
 

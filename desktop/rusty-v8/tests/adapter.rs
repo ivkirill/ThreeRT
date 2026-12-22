@@ -58,11 +58,34 @@ fn page_and_bridge() {
         cx.scope(|| {
             let eval = |js| c.eval(js, "locale.js").unwrap();
             assert_eq!(eval("seen").to_i32(c), 1);
-            for (locale,expected) in [("ru-RU","1,5"), ("en-US","1.5")] {
-                let js = format!("new Intl.NumberFormat('{locale}').format(1.5)");
-                assert_eq!(c.eval(&js,"locale.js").unwrap().to_string(c),expected);
+            // Check the resolved locale as English fallback can produce the
+            // correct decimal separator for a missing locale.
+            for (locale, decimal, december) in [
+                ("ru-RU", "1,5", "декабрь"),
+                ("en-US", "1.5", "December"),
+                ("en-GB", "1.5", "December"),
+                ("de-DE", "1,5", "Dezember"),
+                ("de-AT", "1,5", "Dezember"),
+                ("de-CH", "1.5", "Dezember"),
+                ("es-ES", "1,5", "diciembre"),
+                ("es-MX", "1.5", "diciembre"),
+                ("es-419", "1.5", "diciembre"),
+                ("pt-BR", "1,5", "dezembro"),
+                ("pt-PT", "1,5", "dezembro"),
+                ("it-IT", "1,5", "dicembre"),
+                ("it-CH", "1.5", "dicembre"),
+            ] {
+                let script = format!(r#"
+                    (() => {{
+                        const n = new Intl.NumberFormat('{locale}');
+                        const m = new Intl.DateTimeFormat('{locale}', {{month:'long', timeZone:'UTC'}});
+                        return [n.resolvedOptions().locale, n.format(1.5),
+                                m.format(Date.UTC(2026, 11, 21))].join('|');
+                    }})()
+                "#);
+                let actual = c.eval(&script, "locale.js").unwrap().to_string(c);
+                assert_eq!(actual, format!("{locale}|{decimal}|{december}"), "{locale}");
             }
-            assert_eq!(eval("new Intl.DateTimeFormat('ru-RU',{month:'long',timeZone:'UTC'}).format(Date.UTC(2026,11,21))").to_string(c),"декабрь");
             assert_eq!(eval("['е','ж','ё'].sort(new Intl.Collator('ru').compare).join('')").to_string(c), "еёж");
         });
     }
