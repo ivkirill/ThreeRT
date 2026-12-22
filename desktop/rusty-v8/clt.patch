@@ -1,0 +1,42 @@
+diff --git a/config/apple/sdk_info.py b/config/apple/sdk_info.py
+index 88f9cd6..415bc4a 100755
+--- a/config/apple/sdk_info.py
++++ b/config/apple/sdk_info.py
+@@ -58,6 +58,15 @@ def FillXcodeVersion(settings, developer_dir):
+     settings['xcode_build'] = version_plist['ProductBuildVersion']
+     return
+
++  if subprocess.check_output(['xcode-select', '-p'],text=True).strip().endswith('/CommandLineTools'):
++    version = subprocess.check_output(['pkgutil', '--pkg-info-plist','com.apple.pkg.CLTools_Executables'])
++    version = plistlib.loads(version)['pkg-version']
++    settings['xcode_version'] = FormatVersion(version)
++    settings['xcode_version_int'] = int(settings['xcode_version'],10)
++    settings['xcode_version_verbatim'] = version
++    settings['xcode_build'] = subprocess.check_output(['xcrun','--sdk','macosx','--show-sdk-build-version'],text=True).strip()
++    return
++
+   lines = subprocess.check_output(['xcodebuild',
+                                    '-version']).decode('UTF-8').splitlines()
+   version_verbatim = lines[0].split()[-1]
+diff --git a/mac/find_sdk.py b/mac/find_sdk.py
+index c83a3d1..22f459f 100755
+--- a/mac/find_sdk.py
++++ b/mac/find_sdk.py
+@@ -72,6 +72,8 @@ def main():
+   sdk_dir = os.path.join(
+       dev_dir, 'Platforms/MacOSX.platform/Developer/SDKs')
+
++  if dev_dir.endswith('/CommandLineTools'):
++    sdk_dir = os.path.join(dev_dir, 'SDKs')
+   if not os.path.isdir(sdk_dir):
+     raise SdkError('Install Xcode, launch it, accept the license ' +
+       'agreement, and run `sudo xcode-select -s /path/to/Xcode.app` ' +
+@@ -93,6 +95,8 @@ def main():
+
+   if options.print_bin_path:
+     bin_path = 'Toolchains/XcodeDefault.xctoolchain/usr/bin/'
++    if dev_dir.endswith('/CommandLineTools'):
++      bin_path = 'usr/bin/'
+     print(os.path.join(dev_dir, bin_path))
+
+   if options.print_sdk_build:

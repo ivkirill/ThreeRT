@@ -1,0 +1,27 @@
+[package]
+name = "threert-webgpu"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+autobins = false
+
+[lib]
+path = "gpu/lib.rs"
+
+[features]
+native-raster = []
+
+[dependencies]
+wgpu = "25"
+serde_json = "1"
+pollster = "0.4"
+metal = "0.31"
+jsc = { path = "jsc" }
+rt = { path = "rt" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

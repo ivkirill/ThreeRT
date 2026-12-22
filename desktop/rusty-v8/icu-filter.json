@@ -1,0 +1,34 @@
+{
+  "localeFilter": {
+    "filterType": "locale",
+    "includelist": [
+      "en",
+      "en_US",
+      "en_GB",
+      "ru",
+      "ru_RU"
+    ],
+    "includeChildren": false
+  },
+  "featureFilters": {
+    "conversion_mappings": {
+      "filterType": "exclude"
+    },
+    "brkitr_dictionaries": {
+      "filterType": "exclude"
+    },
+    "translit": {
+      "filterType": "exclude"
+    },
+    "unames": {
+      "filterType": "exclude"
+    },
+    "confusables": {
+      "filterType": "exclude"
+    },
+    "stringprep": {
+      "filterType": "exclude"
+    }
+  },
+  "resourceFilters": []
+}
