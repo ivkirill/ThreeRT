@@ -1,4 +1,4 @@
-#![cfg(any(target_os = "macos", target_os = "windows"))]
+#![cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 
 use threert_webgpu as webgpu;
 use webgpu::gpu::{is_lost, retire_lost_device};

@@ -44,13 +44,13 @@ impl Default for GpuOptions {
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub type Handle = &'static Gpu;
-#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub type Handle = std::sync::Arc<Gpu>;
-#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows", target_os = "linux")))]
 static GPU: OnceLock<Gpu> = OnceLock::new();
-#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows", target_os = "linux"))]
 static GPU: Mutex<Option<Handle>> = Mutex::new(None);
 static INIT: Mutex<()> = Mutex::new(());
 static INVALID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -75,7 +75,7 @@ fn deliver(generation: u64, callback: impl FnOnce()) {
 pub fn init(opts: &GpuOptions) -> Result<Handle, String> {
     let _guard = INIT.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(g) = get() {
-        #[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
+        #[cfg(any(target_os = "android", target_os = "macos", target_os = "windows", target_os = "linux"))]
         if is_lost() {
             return Err("GPU device lost. Reopen the scene.".into());
         }
@@ -115,7 +115,7 @@ pub fn init(opts: &GpuOptions) -> Result<Handle, String> {
     device.set_device_lost_callback(move |reason, msg| {
         // On macOS and Windows an explicit native destroy also invalidates the shared
         // device. JS GPUDevice.destroy() only closes a logical device.
-        if !cfg!(any(target_os = "macos", target_os = "windows"))
+        if !cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux"))
             && matches!(reason, wgpu::DeviceLostReason::Destroyed)
         {
             return;
@@ -130,19 +130,19 @@ pub fn init(opts: &GpuOptions) -> Result<Handle, String> {
         });
     });
     let created = Gpu { instance, adapter, device, queue, js_features };
-    #[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows", target_os = "linux")))]
     let _ = GPU.set(created);
-    #[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "android", target_os = "macos", target_os = "windows", target_os = "linux"))]
     { *GPU.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::new(created)); }
     Ok(get().unwrap())
 }
 
-#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn get() -> Option<Handle> {
     GPU.get()
 }
 
-#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub fn get() -> Option<Handle> {
     GPU.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
@@ -153,7 +153,7 @@ pub fn is_lost() -> bool {
 
 /// Called only at the boundary between Android, macOS or Windows pages, once the previous
 /// scene and its surface, UI, command buffers and cache have been released.
-#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub fn retire_lost_device() {
     let _guard = INIT.lock().unwrap_or_else(|e| e.into_inner());
     if !is_lost() { return; }

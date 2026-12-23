@@ -100,6 +100,8 @@ impl Context {
             static ICU: Data<{ include_bytes!("icudtl.dat").len() }> =
                 Data(*include_bytes!("icudtl.dat"));
             v8::icu::set_common_data_77(&ICU.0).expect("V8 ICU 77");
+            #[cfg(target_os = "ios")]
+            v8::V8::set_flags_from_string("--jitless");
             let platform = v8::new_default_platform(0, false).make_shared();
             v8::V8::initialize_platform(platform);
             v8::V8::initialize();

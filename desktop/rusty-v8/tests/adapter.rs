@@ -8,6 +8,8 @@ fn page_and_bridge() {
         let c = cx.ctx();
         cx.scope(|| {
             let eval = |js| c.eval(js, "bridge.js").unwrap();
+            #[cfg(target_os = "ios")]
+            assert_eq!(eval("typeof WebAssembly").to_string(c), "undefined");
             let globals = eval("[typeof process,typeof Buffer,typeof require,typeof seen].join()");
             assert_eq!(
                 globals.to_string(c),

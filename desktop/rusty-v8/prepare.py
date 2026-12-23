@@ -10,7 +10,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ENGINE = HERE.parents[1]
 FORK = "https://github.com/ivkirill/rusty_v8.git"
-REV = "81a3711cacee3272cdd3c37c1526dc1cf55cd7b7"
+REV = "52ef4331ae7560c97b1934c4bdf0ad44ecda706d"
 
 
 def check_sources(repo):
@@ -57,7 +57,11 @@ def adapt_gpu(path):
     path.write_text(js.replace(borrowed, "let bytes = match args::view"))
 
 
-def stage(out, repo, icu):
+def stage(out, repo, icu, *, target=None):
+    """Prepare a shared runtime and adapter. The caller supplies the host crate."""
+    if target not in (None, "ios", "linux-x64", "linux-arm64"):
+        raise ValueError(f"Unknown V8 target {target}")
+
     shutil.copytree(ENGINE / "webgpu/src", out / "gpu", ignore=shutil.ignore_patterns("bin"))
     shutil.copytree(ENGINE / "runtime/crates/rt/src", out / "rt")
     shutil.copyfile(HERE / "src/args.rs", out / "gpu/args.rs")
@@ -66,10 +70,17 @@ def stage(out, repo, icu):
     shutil.copyfile(HERE / "src/lib.rs", out / "jsc/lib.rs")
     shutil.copytree(HERE / "tests", out / "jsc/tests")
     shutil.copyfile(icu, out / "jsc/icudtl.dat")
-    v8 = json.dumps(os.path.relpath(repo, out / "jsc"))
+    v8 = json.dumps(str(repo.resolve()) if target == "ios" else os.path.relpath(repo, out / "jsc"))
+    dependency = f'v8 = {{ version = "=146.9.0", features = ["v8_enable_pointer_compression"], path = {v8} }}'
+    if target == "ios":
+        dependency = (f'v8 = {{ version = "=146.9.0", path = {v8}, default-features = false, '
+                      'features = ["use_custom_libcxx", "v8_enable_pointer_compression"] }')
+    elif target in ("linux-x64", "linux-arm64"):
+        features = '["v8_enable_pointer_compression"]' if target == "linux-x64" else '[]'
+        dependency = f'v8 = {{ version = "=146.9.0", features = {features} }}'
     for name, dep in [
         ("rt", 'jsc = { path = "../jsc" }'),
-        ("jsc", 'v8 = { version = "=146.9.0", features = ["v8_enable_pointer_compression"], path = ' + v8 + ' }'),
+        ("jsc", dependency),
     ]:
         (out / name / "Cargo.toml").write_text(f"""[package]
 name = "{name}"
@@ -82,6 +93,8 @@ path = "lib.rs"
 {dep}
 """)
     shutil.copyfile(HERE / "Cargo.toml.in", out / "Cargo.toml")
+    if target is not None:
+        return dependency
     (out / ".cargo").mkdir()
     (out / ".cargo/config.toml").write_text("""[env]
 V8_FROM_SOURCE = { value = "1", force = true }

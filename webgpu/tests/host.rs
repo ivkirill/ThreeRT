@@ -10,9 +10,9 @@ fn host_frame_without_page() {
             return;
         }
     };
-    #[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "android", target_os = "macos", target_os = "windows", target_os = "linux"))]
     assert_eq!(webgpu::device(), gpu.device);
-    #[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows", target_os = "linux")))]
     assert!(std::ptr::eq(webgpu::device(), &gpu.device), "one shared device");
     assert!(gpu.js_features.contains(&"core-features-and-limits"));
 

@@ -1,6 +1,6 @@
 # ThreeRT Metal with rusty_v8
 
-This experimental backend runs one trusted, bundled WebGPU page per isolate on macOS ARM64. It builds the Rust adapter and the C++ V8 engine from [ivkirill/rusty_v8](https://github.com/ivkirill/rusty_v8/tree/threert/146.9.0) at 81a3711cacee3272cdd3c37c1526dc1cf55cd7b7. The V8 submodule is 36c7885aff81050e371d2e3f68c5923f065c193e. The pinned Chromium ICU submodule is a86a32e67b8d1384b33f8fa48c83a6079b86f8cd.
+This experimental backend runs one trusted, bundled WebGPU page per isolate on macOS ARM64. It builds the Rust adapter and the C++ V8 engine from [ivkirill/rusty_v8](https://github.com/ivkirill/rusty_v8/tree/threert/146.9.0) at 52ef4331ae7560c97b1934c4bdf0ad44ecda706d. The V8 submodule is 36c7885aff81050e371d2e3f68c5923f065c193e. The pinned Chromium ICU submodule is a86a32e67b8d1384b33f8fa48c83a6079b86f8cd.
 
 ## Build
 
@@ -12,7 +12,7 @@ kit="$PWD/desktop/rusty-v8"
 mkdir -p out
 dir=$(mktemp -d "$PWD/out/v8.XXXXXXXX")
 git clone --branch threert/146.9.0 --single-branch https://github.com/ivkirill/rusty_v8.git "$dir/rusty_v8"
-git -C "$dir/rusty_v8" switch --detach 81a3711cacee3272cdd3c37c1526dc1cf55cd7b7
+git -C "$dir/rusty_v8" switch --detach 52ef4331ae7560c97b1934c4bdf0ad44ecda706d
 git -C "$dir/rusty_v8" submodule update --init --depth 1 --jobs 5
 if [ "$(xcode-select -p)" = /Library/Developer/CommandLineTools ]; then
     git -C "$dir/rusty_v8/build" apply "$kit/clt.patch"
@@ -34,3 +34,13 @@ The generated package uses the engine's WebGPU and runtime sources with a portab
 Use the generated package as the renderer and share its jsc and rt path dependencies. Build the host within this package or supply the same source-build environment explicitly. The host owns the Metal surface, event loop, page reset and playback state. It creates a Context, calls ctx() on the owner thread, then wraps each call into the VM and each rt task drain in Context::scope. Treat local values as valid only inside their current scope or callback. Each synchronous callback enters a new slot table. A value from a different turn fails an assertion. Release page resources and callbacks before dropping the isolate. A GC request is deferred to the end of the scope.
 
 The adapter holds a fixed nonshared backing store and copies upload data on first read. Detached, resizable and shared inputs are rejected. The adapter does not provide Canvas2D bitmap import, a DOM, Blitz UI, networking or Node.js. It assumes trusted scripts and a single active page on its owner thread. The raw pointer to the current scope relies on the synchronous callback contract.
+
+## Portable hosts
+
+The Python staging API accepts a keyword argument `target`. For `linux-x64`
+and `linux-arm64` it uses the matching 146.9.0 release crate with pointer
+compression only on x64. Linux hosts can retire a lost GPU between pages.
+For `ios` it selects the pinned fork with V8 Lite and initializes V8 with
+`--jitless`. Supply matching iOS device or simulator archives and bindings
+as described in the fork. These targets return the Cargo dependency line for
+the application and leave Cargo configuration and the host manifest to the caller.

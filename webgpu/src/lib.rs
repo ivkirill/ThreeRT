@@ -92,32 +92,32 @@ fn g() -> gpu::Handle {
 pub fn gpu() -> Option<gpu::Handle> {
     gpu::get()
 }
-#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn instance() -> &'static wgpu::Instance {
     &g().instance
 }
-#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn adapter() -> &'static wgpu::Adapter {
     &g().adapter
 }
-#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn device() -> &'static wgpu::Device {
     &g().device
 }
-#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn queue() -> &'static wgpu::Queue {
     &g().queue
 }
 
-// Android, macOS and Windows can lose the native device and start a fresh one on the next page.
+// Android, macOS, Windows and Linux can lose the native device and start a fresh one on the next page.
 // Never hand out permanent references to a replaceable device.
-#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub fn instance() -> wgpu::Instance { g().instance.clone() }
-#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub fn adapter() -> wgpu::Adapter { g().adapter.clone() }
-#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub fn device() -> wgpu::Device { g().device.clone() }
-#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub fn queue() -> wgpu::Queue { g().queue.clone() }
 
 /// Define `__native.gpu` for a page (call after [`init`]; without a device, pages see
